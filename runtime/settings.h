@@ -67,9 +67,12 @@ typedef struct {
     bool powerup_music;  // Guardian Acorn / Piece of Power music (hle/powerup_music.c)
     bool menu_sounds;    // LAS Recomp's own menu sounds (runtime/menu_sfx.c)
     bool frame_interp;   // Frame Generation: extra images between the game's frames (runtime/nvn/interp.c)
+    bool achievement_popups;  // a popup when an achievement is earned (runtime/ui/achievements_overlay.mm); off: vanilla
     bool metal_hud;      // macOS: Apple's Metal Performance HUD over the game (runtime/nvn/metal.m metal_hud_apply)
     int show_fps;        // FPS_*: the frame rate counter's corner (FPS_OFF: none)
     int fps_corner;      // FPS_* (not off): the corner Show FPS goes back to when turned on (the menu's Position row)
+    bool notify_devices; // Interface > Notifications: a pop-up when a controller connects / disconnects (ui/notice.mm)
+    bool discord_presence; // Interface: Discord Rich Presence, "Playing ReAwakening" on Discord (runtime/discord.c)
     bool fps_advanced;   // Show advanced information: the frame rate counter as a developer overlay (menu.mm perf_overlay)
     int dpad_mode;       // DPAD_*: what the d-pad (and arrow keys) do in play: nothing, items (runtime/hle/dpad_items.c), move Link
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
@@ -97,8 +100,10 @@ typedef struct {
     int tracker_filters; // its filter bar (runtime/ui/tracker_overlay.mm bits), -1 = the defaults; no menu row
     int chaos_letters;   // CHAOS_LETTERS_*: room-shuffle doorway letters on the dungeon map
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
-    bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
+    bool popups_asked;   // the start screen's one-time "show achievement popups?" question was answered
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
+    int crash_reports;   // send crash reports (runtime/crashreport.h): -1 not asked yet, 0 no, 1 yes
+    bool old_app_asked;  // macOS: the start screen's "move the old LAS Recomp.app to the Trash?" was answered
     // cheats (runtime/ui/cheats.mm), applied every frame while a save is loaded
     bool cheat_hearts;   // health kept full
     bool cheat_ammo;     // bombs / arrows / magic powder kept full (for the bags Link owns)
@@ -165,11 +170,15 @@ typedef struct {
     CosColour skin;           // runtime/nvn/texpatch.c skin_apply
     CosColour leaves, grass;  // the overworld's foliage, runtime/nvn/recolour_seasons.c
     CosColour sand;           // the beaches, the desert, the sandy south (recolour_seasons.c)
+    bool season_follow[3];    // Season: Cycle colours Leaves, Grass, Sand ("Follow cycle"); off: the row's own colour
+    bool season_cycle;       // Season: Cycle - the seasons go round as you play, over leaves / grass / sand
+                              // (runtime/nvn/season_cycle.c); the three rows keep their own colours for when it's off
     CosColour water;          // the sea, rivers, ponds, dungeon water (runtime/nvn/recolour_water.c)
     CosColour fences, walls, houses;  // the overworld's wooden fences, cliff walls, houses (recolour_buildings.c)
     int enemy_colours;        // 0 Off, 1 Random per seed, 2 Random every load (runtime/nvn/recolour_enemies.c)
     int screen_filter;        // 0 Off, 1 Game Boy, 2 Game Boy Color, 3 Grayscale (runtime/nvn/screen_filter.h)
-    int weather;              // WEATHER_* (runtime/nvn/weather.h): rain / snow / storm / blizzard on the overworld, looks only
+    int weather;              // WEATHER_* (runtime/nvn/weather.h): rain / snow / storm / blizzard on the overworld, looks only;
+                              // On: the season's (season_cycle.c)
     char cosmetics_seed[300];  // the seed folder whose own cosmetics were last copied into the rows (cosmetics_seed.c)
     // speedrun (General tab; runtime/hle/run_timer.c, runtime/livesplit.c)
     bool timer;            // the in-game run timer in the corner (game time: level loads don't count)
@@ -199,12 +208,12 @@ typedef struct {
 } Settings;
 
 
-enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 4, N_WEATHERS = 6 };
+enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 4, N_WEATHERS = 7 };
 enum { TEXT_SPEED_NORMAL, TEXT_SPEED_FAST, TEXT_SPEED_INSTANT, N_TEXT_SPEEDS };
 extern const char *const g_text_speeds[N_TEXT_SPEEDS];  // (the menu's names: Normal, Fast, Instant)
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)
 extern const char *const g_audio_outs[N_AUDIO_OUTS];  // (the menu's names: Stereo, 5.1)
-extern const char *const g_weathers[N_WEATHERS];  // (the menu's names: Off, Rain, Snow, Storm, Blizzard, Random)
+extern const char *const g_weathers[N_WEATHERS];  // (by WEATHER_*: Off, Rain, Snow, Storm, Blizzard, Random, On)
 extern const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES];  // (the menu's names)
 
 extern Settings g_settings;

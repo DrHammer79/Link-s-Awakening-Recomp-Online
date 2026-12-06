@@ -28,6 +28,7 @@
 #include "../pace.h"
 #include "../recolour.h"
 #include "../screen_filter.h"
+#include "../present_area.h"
 #include "../shader_prep.h"
 #include "../../settings.h"
 #include "../weather.h"
@@ -1402,8 +1403,14 @@ void vk_exec_init(void) {
         bool frag = (sgp.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) && (sgp.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT);
         const char *qe = getenv("LARECOMP_VK_QUAD_DERIV");
         maxwell_glsl_quad_deriv = qe ? atoi(qe) != 0 : !frag;
+        // Where the driver has quad operations in fragment shaders, fragment quad xors are quad swaps (ReTri #147:
+        // subgroup shuffles left the helper invocations out on RADV / RDNA4). Tested on RADV, Mesa 26.3.1, RX 9070 XT
+        // (in EoW) and an RTX 3080 Ti, NVIDIA 610.88 (LAS). LARECOMP_VK_QUAD_OPS=0: subgroup shuffles as before.
+        const char *qo = getenv("LARECOMP_VK_QUAD_OPS");
+        maxwell_glsl_quad_ops = !maxwell_glsl_quad_deriv && (qo ? atoi(qo) != 0 : frag && (sgp.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT));
         LOG("[vk] fragment quad shuffles %s (%s; subgroup stages %#x, operations %#x)\n",
-            maxwell_glsl_quad_deriv ? "through derivatives" : "as subgroup shuffles", qe ? "LARECOMP_VK_QUAD_DERIV" :
+            maxwell_glsl_quad_deriv ? "through derivatives" : maxwell_glsl_quad_ops ? "as quad swaps" : "as subgroup shuffles",
+            qe ? "LARECOMP_VK_QUAD_DERIV" : qo ? "LARECOMP_VK_QUAD_OPS" :
             frag ? "the driver has them in fragment shaders" : "the driver has no subgroups in fragment shaders",
             sgp.supportedStages, sgp.supportedOperations);
     }
@@ -2459,6 +2466,7 @@ typedef struct {
     uint32_t stride[17], divisor[17], used_streams;
     uint8_t blend[8][8];
     uint8_t blend_on, a2c, topo_class, poly_fill;
+    uint8_t depth_clamp;  // a draw into the shadow map (shadow_clamp)
     uint8_t recol;  // (maxwell_glsl_tint_branch) built with the HSV recolour (RECOLOUR = true)
     uint32_t write_mask[8];
 } PipeKey;
@@ -2482,7 +2490,7 @@ struct PipeMemo {
     int nattrib, nstream;
     VkFormat color[8], depth, stencil;
     uint32_t attrib[16], stream[16][2], rt_fmt[8];
-    uint8_t blend[8][8], blend_on, a2c, cls, poly_fill;
+    uint8_t blend[8][8], blend_on, a2c, cls, poly_fill, depth_clamp;
     Pipe *pp;
     VtxLayout vl;  // the layout pipe_key_fill made from these inputs (dynamic vertex input leaves it out of pp's key)
 };
@@ -2518,6 +2526,7 @@ typedef struct {
     uint8_t blend_on;               // color state blend enables
     const uint8_t (*blend)[8];
     uint8_t a2c, topo_class, poly_fill;
+    uint8_t depth_clamp;
 } PipeIn;
 
 // vl (optional): the vertex layout, also when the key leaves it out (dynamic vertex input)
@@ -2578,6 +2587,7 @@ static void pipe_key_fill(PipeKey *k, Prog *pr, const PipeIn *in, const VkFormat
     k->a2c = in->a2c;
     k->topo_class = in->topo_class;
     k->poly_fill = in->poly_fill;
+    k->depth_clamp = in->depth_clamp && g_vk.depth_clamp;
 }
 
 // A pipeline's create info from its key (the structures point into each other and into the key: filled in place)
@@ -2634,6 +2644,7 @@ static void pipe_ci_fill(PipeCI *c, const PipeKey *k) {
                                                      .topology = topo_class_base(k->topo_class)};
     c->vs = (VkPipelineViewportStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
     c->rs = (VkPipelineRasterizationStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                                                     .depthClampEnable = k->depth_clamp,
                                                      .polygonMode = k->poly_fill ? VK_POLYGON_MODE_FILL : VK_POLYGON_MODE_LINE, .lineWidth = 1};
     c->ms = (VkPipelineMultisampleStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
                                                    .rasterizationSamples = (VkSampleCountFlagBits)k->samples, .alphaToCoverageEnable = k->a2c};
@@ -6224,7 +6235,7 @@ static void prep_pipeline(void *arg) {
         if (asp & VK_IMAGE_ASPECT_STENCIL_BIT) stencil = b;
     }
     const PipeIn in = {r->attrib, r->nattrib, r->stream, r->nstream, r->color, r->channel_mask, r->blend_on, r->blend,
-                       r->a2c, r->topo, r->poly_fill};
+                       r->a2c, r->topo, r->poly_fill, (r->flags & SR_DEPTH_CLAMP) != 0};
     pipe_key_fill(&a->pp->k, pr, &in, color, ncolor, depth, stencil, r->samples ? r->samples : 1, NULL);
     uint64_t ph = hash_words(0xcbf29ce484222325ull, &a->pp->k, sizeof a->pp->k);
     if (!ph) ph = 1;
@@ -6507,13 +6518,21 @@ static bool topology(uint32_t mode, VkPrimitiveTopology *t, uint8_t *cls) {
     }
 }
 
+// A draw into the game's shadow map: depth clamped, not clipped at the light's near plane (output_scale_shadow_clamp)
+static bool shadow_clamp(void) {
+    NvnTexture *d = st.rt.depth;
+    return d && output_scale_is_shadow_map(d->target, d->samples, d->width, d->height, d->format, (d->flags & 8) != 0) &&
+           output_scale_shadow_clamp();
+}
+
 // The draw's state as a variant record (shader_prep.h; as renderer.m: both backends record the same lines)
 static void rec_from_state(ShaderRec *r, bool flip_x, uint32_t mode) {
     memset(r, 0, sizeof *r);
     r->kind = 'G';
     r->vs = shader_stage_hash(&st.program->stages[0]);
     r->fs = shader_stage_hash(&st.program->stages[1]);
-    r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0) | (flip_x ? SR_FLIP_X : 0);
+    r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0) | (flip_x ? SR_FLIP_X : 0) |
+               (shadow_clamp() ? SR_DEPTH_CLAMP : 0);
     r->nattrib = (uint8_t)(st.nattrib < 16 ? st.nattrib : 16);
     memcpy(r->attrib, st.attrib, sizeof r->attrib[0] * r->nattrib);
     r->nstream = (uint8_t)(st.nstream < 16 ? st.nstream : 16);
@@ -6581,6 +6600,7 @@ static int pk_diff(const PipeKey *a, const PipeKey *b, char *out, size_t n) {
     PKD(a->a2c != b->a2c, " a2c %u/%u;", a->a2c, b->a2c);
     PKD(a->topo_class != b->topo_class, " topo %u/%u;", a->topo_class, b->topo_class);
     PKD(a->poly_fill != b->poly_fill, " fill %u/%u;", a->poly_fill, b->poly_fill);
+    PKD(a->depth_clamp != b->depth_clamp, " clamp %u/%u;", a->depth_clamp, b->depth_clamp);
     if (!d && memcmp(a, b, sizeof *a)) {  // (no field differs: other bytes - padding)
         const uint8_t *x = (const uint8_t *)a, *y = (const uint8_t *)b;
         for (size_t i = 0; i < sizeof *a; i++) PKD(x[i] != y[i], " byte %zu %02x/%02x;", i, x[i], y[i]);
@@ -6695,6 +6715,7 @@ static NvnTexture *sc_shmap;  // the game's shadow map this frame and its light 
 static float sc_lvp[16], sc_lzn, sc_lzf;
 static bool sc_ldm1;
 static uint64_t sc_lframe = ~0ull;
+static float sc_green;  // this draw: a bonked winter tree's green (0..1: weather_tree_green)
 static int sc_tree;  // this draw: a tree shaken bare, its slot 1..6 (stencil bits 1-3), 7 a face tree, 0: none
 static int sc_mark;  // this draw: 0 as the game has it, 1 the level's model, 2 anything else, 3 grass and bushes,
                      // 4 a character
@@ -6761,7 +6782,7 @@ static void snow_cover_encode(void) {
 
 // before each draw: renderer.m's snow_cover_check (the same tests; the comments there say why)
 static void snow_cover_check(CmdRec *r, bool indexed, Prog *pr) {
-    sc_mark = sc_tree = 0;
+    sc_mark = sc_tree = 0, sc_green = 0;
     uint64_t frame = renderer_exec_frame();
     if (sc_done == frame || !st.rt.depth) return;
     NvnTexture *sd = st.rt.depth;  // (the shadow pass: its light - renderer.m)
@@ -6782,7 +6803,8 @@ static void snow_cover_check(CmdRec *r, bool indexed, Prog *pr) {
         snow_cover_encode();
         return;
     }
-    if (!weather_snow_on()) return;
+    bool cover = weather_snow_on();  // (no snow on the ground in Winter: only the trees, for a bonk - no marks)
+    if (!cover && !weather_trees_on()) return;
     uint64_t s4 = st.ubuf[0][4].addr ? st.ubuf[0][4].size : 0, inst = indexed ? r->x[6] : r->x[4];
     bool level = (s4 == 912 || s4 == 928) && inst <= 1 && st.ubuf[0][1].addr && st.ubuf[0][1].size == 1024;
     if (level && st.rt.ncolor) {  // (the water is part of the level's model: told by its maps)
@@ -6835,18 +6857,19 @@ static void snow_cover_check(CmdRec *r, bool indexed, Prog *pr) {
         if (actor && (sc_mark == 2 || animated)) sc_mark = 4;
         if (st.rt.ncolor && !level) {  // (grass and bushes: a dusting; trees: their bonk slot; rocks, face trees)
             enum { FC = 1024 };
-            static struct { uint64_t key; bool fol, tree, rock, face; } fc[FC];
+            static struct { uint64_t key; bool fol, tree, rock, face, bonk; } fc[FC];
             uint64_t key = ((uint64_t)(uintptr_t)pr * 0x9E3779B97F4A7C15ull ^ st.vbuf[0].addr) | 1;
             uint32_t k = (uint32_t)(key ^ key >> 29) & (FC - 1);
             if (fc[k].key != key) {
-                bool fol = false, tree = false, rock = false, face = false;
+                bool fol = false, tree = false, rock = false, face = false, bonk = false;
                 for (int i = 0; i < pr->fi->ntex; i++) {
                     int c = tex_class(shader_texture_object(1, &pr->fi->tex[i]));
                     fol |= c == 18 || c == 23 || c == 24;  // (S_BUSH, S_LIME, S_LAWN)
-                    tree |= c == 16 || c == 17 || c == 22;  // (S_TREE, S_PALM, S_MYST)
+                    tree |= c == 16 || c == 17 || c == 22 || c == 28;  // (S_TREE, S_PALM, S_MYST, S_OBJTREE: canopies)
+                    bonk |= c == 28;  // (S_OBJTREE: the trees Link can bonk - only they shake, weather.c)
                     rock |= c == 27, face |= c == 26;  // (S_ROCK, S_FACE)
                 }
-                fc[k].key = key, fc[k].fol = fol, fc[k].tree = tree, fc[k].rock = rock, fc[k].face = face;
+                fc[k].key = key, fc[k].fol = fol, fc[k].tree = tree, fc[k].rock = rock, fc[k].face = face, fc[k].bonk = bonk;
             }
             if (promoted && sc_mark == 4 && (fc[k].tree || fc[k].rock || fc[k].face)) sc_mark = 1;  // (scenery by its maps, even moving)
             if (fc[k].fol || (sc_mark == 1 && !fc[k].tree && !fc[k].rock && !fc[k].face)) sc_mark = 3;
@@ -6854,10 +6877,11 @@ static void snow_cover_check(CmdRec *r, bool indexed, Prog *pr) {
             else if (sc_mark == 1 && fc[k].tree && st.ubuf[0][3].addr && st.ubuf[0][3].size == 144) {
                 const float *m = (const float *)(uintptr_t)st.ubuf[0][3].addr;
                 float pos[3] = {m[3], m[7], m[11]};
-                sc_tree = weather_snow_tree(pos);
+                if (fc[k].bonk) sc_tree = weather_snow_tree(pos), sc_green = weather_tree_green(pos);
             }
         }
     }
+    if (!cover) sc_mark = sc_tree = 0;
     if (!scene || !level || blended || !st.ds[0]) return;
     sc_color = st.rt.color[0], sc_depth = st.rt.depth, sc_frame = frame;
     memcpy(sc_vp, (const float *)(uintptr_t)st.ubuf[0][1].addr, sizeof sc_vp);
@@ -7069,7 +7093,7 @@ static void draw_(CmdRec *r, bool indexed) {
     uint32_t rt_fmt[8] = {0};
     for (int i = 0; i < st.rt.ncolor && i < 8; i++) rt_fmt[i] = st.rt.color[i] ? st.rt.color[i]->format : 0;
     const PipeIn in = {st.attrib, st.nattrib, (const uint32_t (*)[2])st.stream, st.nstream, rt_fmt, st.channel_mask,
-                       st.color_state[0], (const uint8_t (*)[8])st.blend, st.ms[0xC] != 0, cls, st.poly[2] != 1};
+                       st.color_state[0], (const uint8_t (*)[8])st.blend, st.ms[0xC] != 0, cls, st.poly[2] != 1, shadow_clamp()};
     bool memo_on = key_memo_on();
     if (memo_on && !pr->pmemo) pr->pmemo = calloc(1, sizeof *pr->pmemo);
     struct PipeMemo *pm = memo_on ? pr->pmemo : NULL;
@@ -7082,6 +7106,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (pm && pm->pp && pm->gen == key_gen && pm->ncolor == pass_ncolor && pm->samples == pass_samples && pm->depth == pass_depth &&
         pm->stencil == pass_stencil && pm->nattrib == st.nattrib && pm->nstream == st.nstream && pm->channel_mask == in.channel_mask &&
         pm->blend_on == in.blend_on && pm->a2c == in.a2c && pm->cls == in.topo_class && pm->poly_fill == in.poly_fill &&
+        pm->depth_clamp == in.depth_clamp &&
         !memcmp(pm->color, pass_color, npc * sizeof pass_color[0]) && !memcmp(pm->rt_fmt, rt_fmt, sizeof rt_fmt) &&
         !memcmp(pm->attrib, st.attrib, (size_t)nat * 4) && !memcmp(pm->stream, st.stream, (size_t)nst * 8) &&
         !memcmp(pm->blend, st.blend, sizeof pm->blend)) {
@@ -7121,7 +7146,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (pm) {
             pm->gen = key_gen; pm->ncolor = pass_ncolor; pm->samples = pass_samples; pm->depth = pass_depth; pm->stencil = pass_stencil;
             pm->nattrib = st.nattrib; pm->nstream = st.nstream; pm->channel_mask = in.channel_mask; pm->blend_on = in.blend_on;
-            pm->a2c = in.a2c; pm->cls = in.topo_class; pm->poly_fill = in.poly_fill;
+            pm->a2c = in.a2c; pm->cls = in.topo_class; pm->poly_fill = in.poly_fill; pm->depth_clamp = in.depth_clamp;
             memcpy(pm->color, pass_color, sizeof pm->color); memcpy(pm->rt_fmt, rt_fmt, sizeof pm->rt_fmt);
             memcpy(pm->attrib, st.attrib, sizeof pm->attrib); memcpy(pm->stream, st.stream, sizeof pm->stream);
             memcpy(pm->blend, st.blend, sizeof pm->blend);
@@ -7240,8 +7265,9 @@ static void draw_(CmdRec *r, bool indexed) {
         if (fknown) prof_hook_known++;
     }
 #define FTEX(i) (hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]))
-#if PLAT_TOUCH
-    if (fknown) {  // (the title and the file select, seen from their draws: what a tap does there, touch_controls.mm)
+    // The title and the file select, seen from their draws: what a tap does there (touch_controls.mm) and what
+    // --load-save presses (runtime/hle/load_save.c). On every platform, as renderer.m does on Metal.
+    if (fknown) {
         extern void texpatch_note_draw(int id);
         for (int i = 0; i < pr->fi->ntex; i++) {
             NvnTexture *t = FTEX(i);
@@ -7249,7 +7275,6 @@ static void draw_(CmdRec *r, bool indexed) {
             if (b && b->tp > 0) texpatch_note_draw(b->tp - 1);
         }
     }
-#endif
     {   // the Items page's cursor brackets while the cursor is on the companion card (runtime/hle/pets.c)
         extern bool pets_hide_item_cursor(void);
         extern bool texpatch_is_item_cursor(int id);
@@ -7269,6 +7294,7 @@ static void draw_(CmdRec *r, bool indexed) {
             if (b && b->tp > 0) recolour_add(recol, recolour_class_of(b->tp - 1));
         }
         recolour_tint_draw(recol, tint);  // (the highlights below win)
+        if (sc_green > 0) recolour_tint_toward_none(tint, sc_green);  // (a bonked winter tree: weather.c)
         extern bool pot_tint(const float *m, float tint[8], uint64_t mesh);
         extern bool pot_glow_active(void);
         // (uniform buffer 2 = the model matrix, hardware cbuf 5 - only when the vertex shader reads it: a binding left
@@ -7594,6 +7620,7 @@ static void draw_(CmdRec *r, bool indexed) {
             extern void pot_gold_tint(float tint[8]);
             if (run_gold[ri]) pot_gold_tint(rtint);
             else recolour_tint_draw(recol, rtint);
+            if (!run_gold[ri] && sc_green > 0) recolour_tint_toward_none(rtint, sc_green);
             uint32_t rdyn[MAX_BIND], nrdyn = 0;
             VkDescriptorSet rset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, rtint, 0, 0, 0, fii, rdyn, &nrdyn);
             rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 1, 1, &rset, nrdyn, nrdyn ? rdyn : NULL);
@@ -8556,6 +8583,8 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     memcpy(pc, pv, 32);
     pc[1] = (float)g_vk.sc_quarter;
     screen_filter_params(pc + 8);
+    // (the downscale average, present.frag: the game image or SMAA's, both its size; FSR's lands about 1:1)
+    if (!upscaled) present_area_params(pc + 8, pv[6] * b->width, pv[7] * b->height, vw, vh);
     rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pc);
     fullscreen_vertex_bind(cb);
     rec_CmdDraw(cb, 3, 1, 0, 0);

@@ -1,8 +1,8 @@
 #!/bin/bash
 # tools/linux/package.sh <x86_64|aarch64> (inside a build container, tools/linux/appimage.sh: the AppImage's own arch
 # when the host has it, else amd64 cross-compiling): the game built
-# against build/linux/<arch>/deps put together as an AppDir and packed by appimagetool: build/dist/LAS Recomp-<version>-linux-<arch>.AppImage
-# (named like the macOS / Windows releases; GitHub shows it as LAS.Recomp-<version>-linux-<arch>.AppImage).
+# against build/linux/<arch>/deps put together as an AppDir and packed by appimagetool: build/dist/ReAwakening-<version>-linux-<arch>.AppImage
+# (named like the macOS / Windows releases; GitHub shows it as ReAwakening-<version>-linux-<arch>.AppImage).
 # Shipped next to the executable (usr/bin, where runtime/paths.c rt_resource looks): what the start screen
 # builds the game code with on the player's machine (runtime/gamebuild.c: zig/ from tools/fetch_zig.sh,
 # gamelib-src/), the window icon, the start screen font. No game code: that's built from the player's own files. usr/lib: the libraries from deps/ only - glibc, libstdc++, the Vulkan loader and the
@@ -15,10 +15,17 @@ P=$L/deps
 B=$L/game
 APPDIR=$L/AppDir
 VERSION=$(sed -n 's/^#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
-OUT="build/dist/LAS Recomp-$VERSION-linux-$ARCH.AppImage"
+. tools/dist_name.sh  # (ReAwakening-...)
+OUT="build/dist/$(dist_name "$VERSION")-$VERSION-linux-$ARCH.AppImage"
 JOBS=$(nproc)
 
 tools/linux/build_deps.sh "$ARCH"
+# opt-in crash reports: CRASH_REPORTS=1 (CI, with SENTRY_DSN; x86-64 only) builds sentry-native for this arch first
+CR_ARGS=()
+if [ "${CRASH_REPORTS:-}" = 1 ] && [ "$ARCH" = x86_64 ]; then
+    SENTRY_PREFIX=$L/sentry tools/build_sentry.sh
+    CR_ARGS=(SENTRY="$L/sentry")
+fi
 
 CROSSCC=clang
 if [ "$ARCH" != "$(uname -m)" ]; then
@@ -30,7 +37,7 @@ else
 fi
 
 # the app alone (the game code is built on the player's machine)
-make -j"$JOBS" B="$B" DEPS="$P" SHADERC=-lshaderc_shared "${MAKEARGS[@]}" "$B/lasrecomp"
+make -j"$JOBS" B="$B" DEPS="$P" SHADERC=-lshaderc_shared "${MAKEARGS[@]}" ${CR_ARGS[@]+"${CR_ARGS[@]}"} "$B/lasrecomp"
 if nm "$B/lasrecomp" | grep ' f_70' >/dev/null; then echo "$B/lasrecomp has game code linked in"; exit 1; fi
 ZIG_TARGET=$ARCH-linux tools/fetch_zig.sh
 
@@ -41,11 +48,14 @@ llvm-strip --strip-debug "$APPDIR/usr/bin/lasrecomp"  # (symbols stay: crash bac
 cp docs/icon/icon_1024.png "$APPDIR/usr/bin/icon.png"
 cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$APPDIR/usr/bin/"  # (start screen font, OFL)
 cp third_party/fonts/Baloo2/OFL.txt "$APPDIR/usr/bin/Baloo2-OFL.txt"
+cp third_party/fonts/HyliaSerif/HyliaSerifBeta-Regular.otf "$APPDIR/usr/bin/"  # (start screen title)
+cp third_party/fonts/HyliaSerif/README.md "$APPDIR/usr/bin/HyliaSerif-README.md"
 cp third_party/fonts/BIZUDPGothic/BIZUDPGothic-Regular.ttf "$APPDIR/usr/bin/"  # (game text font on Linux, OFL)
 cp third_party/fonts/BIZUDPGothic/OFL.txt "$APPDIR/usr/bin/BIZUDPGothic-OFL.txt"
 cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$APPDIR/usr/bin/"  # (last-resort fonts, free license)
 cp third_party/fonts/DejaVu/LICENSE "$APPDIR/usr/bin/DejaVu-LICENSE.txt"
-cp README.md LICENSE "$APPDIR/usr/bin/"  # (licenses and source links of the bundled components: README "License")
+cp README.md LICENSE THIRD-PARTY-NOTICES.txt "$APPDIR/usr/bin/"  # (the bundled components' licence texts: tools/notices.py)
+cp THIRD-PARTY-NOTICES.txt "$APPDIR/"  # (and at the AppImage's root, as in every release package)
 cp -R build/zig "$APPDIR/usr/bin/"
 mkdir "$APPDIR/usr/bin/gamelib-src"
 cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gamelib_entry.c "$APPDIR/usr/bin/gamelib-src/"
@@ -72,6 +82,16 @@ while [ ${#todo[@]} -gt 0 ]; do
     done
 done
 patchelf --set-rpath '$ORIGIN/../lib' "$APPDIR/usr/bin/lasrecomp"
+# opt-in crash reports (CRASH_REPORTS=1 builds: runtime/crashreport.cpp): crashpad's handler beside the program. It
+# alone uses the system's libcurl to send reports; without one it doesn't start, and the game runs without reports.
+if nm "$B/lasrecomp" | grep ' sentry_init$' >/dev/null; then
+    [ -x "$B/crashpad_handler" ] || { echo "package: crash reports built in, but no $B/crashpad_handler"; exit 1; }
+    cp "$B/crashpad_handler" "$APPDIR/usr/bin/" && llvm-strip --strip-debug "$APPDIR/usr/bin/crashpad_handler"
+    for n in $(needed "$APPDIR/usr/bin/crashpad_handler"); do
+        [[ $n =~ $SYSTEM_LIBS|^libcurl\.so\.4$|^libz\.so\.1$ ]] || [ -e "$APPDIR/usr/lib/$n" ] ||
+            { echo "package: crashpad_handler needs $n, not a base system library"; exit 1; }
+    done
+fi
 if ls "$APPDIR/usr/lib" | grep -iE 'x264|x265|xvid|postproc|vulkan'; then  # (no GPL codecs, no Vulkan loader)
     echo "package: library that must not ship"; exit 1
 fi

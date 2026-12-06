@@ -117,6 +117,13 @@ jobs:
     if: needs.check.outputs.skip != 'true'
     # (a fresh Tart VM per job on the maintainer's Mac, deleted after; macOS 15. Forks have none: GitHub's macOS 15)
     runs-on: ${{ github.repository == 'peiikai/LASRecomp' && fromJSON('["self-hosted", "macos-vm"]') || 'macos-15' }}
+    # opt-in crash reports (runtime/crashreport.cpp): built in only when the SENTRY_DSN secret exists; reports
+    # need the player's yes. Debug symbols go up when SENTRY_AUTH_TOKEN (and the SENTRY_ORG / SENTRY_PROJECT
+    # variables) exist too.
+    env:
+      CRASH_REPORTS: ${{ secrets.SENTRY_DSN != '' && '1' || '' }}
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+      SENTRY_ENV: release
     steps:
       - uses: actions/checkout@v4
         with:
@@ -142,16 +149,38 @@ jobs:
             build/deps
             !build/deps/src
           key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: Crash reports cache
+        id: sentry
+        if: env.CRASH_REPORTS == '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: build/sentry
+          key: sentry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build_sentry.sh') }}
+      - name: Crash reports (sentry-native)
+        if: env.CRASH_REPORTS == '1'
+        run: make deps-sentry
+      - uses: actions/cache/save@v4
+        if: env.CRASH_REPORTS == '1' && steps.sentry.outputs.cache-hit != 'true'
+        with:
+          path: build/sentry
+          key: ${{ steps.sentry.outputs.cache-primary-key }}
       - name: Compiler for the player's machine
         run: tools/fetch_zig.sh
       - name: App and disk image
         run: make -j"$(sysctl -n hw.ncpu)" dmg
+      - name: Debug symbols to Sentry
+        if: env.CRASH_REPORTS == '1'
+        continue-on-error: true  # (Sentry being down never stops a build)
+        env: { SENTRY_AUTH_TOKEN: '${{ secrets.SENTRY_AUTH_TOKEN }}', SENTRY_ORG: '${{ vars.SENTRY_ORG }}', SENTRY_PROJECT: '${{ vars.SENTRY_PROJECT }}' }
+        run: tools/sentry_symbols.sh build/mac15/lasrecomp build/mac15/crashpad_handler
+      - name: Third-party notices in the disk image and the app (#868)
+        run: python3 tools/notices.py package build/dist/*.dmg
       # bundle_macos.sh checked the executable; here everything inside the app: no game code in any Mach-O, no
       # game files, no generated C (gamelib-src/: the headers and the entry stub it's compiled with; zig/lib: zig's own
       # runtime sources)
       - name: No game code
         run: |
-          A="build/LAS Recomp.app"
+          A="build/ReAwakening.app"
           bad=$(find "$A" -type d \( -name extracted -o -name 'generated*' -o -name exefs -o -name romfs \);
                 find "$A" -name '*.c' ! -path '*/zig/lib/*' ! -path '*/gamelib-src/gamelib_entry.c'; find "$A" -name 'lasgame*')
           [ -z "$bad" ] || { echo "::error::must not ship: $bad"; exit 1; }
@@ -181,6 +210,13 @@ jobs:
     defaults:
       run:
         shell: msys2 {0}
+    # opt-in crash reports (runtime/crashreport.cpp): built in only when the SENTRY_DSN secret exists; reports
+    # need the player's yes. Debug symbols go up when SENTRY_AUTH_TOKEN (and the SENTRY_ORG / SENTRY_PROJECT
+    # variables) exist too.
+    env:
+      CRASH_REPORTS: ${{ secrets.SENTRY_DSN != '' && '1' || '' }}
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+      SENTRY_ENV: release
     steps:
       - name: LF line endings, as tools/setup_windows.ps1 sets for clones
         shell: pwsh
@@ -191,13 +227,15 @@ jobs:
       # MSYS2 UCRT64 as tools/setup_windows.ps1 sets it up (minus the debugger / validation layers; no FFmpeg:
       # the release links make deps-windows' LGPL one), nasm for FFmpeg's VP9 assembly, zip / unzip for the
       # release zip and the compiler download
+      # MSYS2 on C: (NTFS): on the runner's ReFS D: clang.exe (a hard link of clang++.exe) builds .c files as C++
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
+          location: C:\ci-msys2
           update: true
           install: make git curl tar xz diffutils zip unzip
           pacboy: clang:p lld:p binutils:p sdl3:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p
-            vulkan-memory-allocator:p nasm:p
+            vulkan-memory-allocator:p nasm:p cmake:p ninja:p uasm:p
       - name: Deps cache
         id: deps
         uses: actions/cache/restore@v4
@@ -215,6 +253,21 @@ jobs:
             build/deps-win
             !build/deps-win/src
           key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: Crash reports cache
+        id: sentry
+        if: env.CRASH_REPORTS == '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: build/sentry
+          key: sentry-${{ runner.os }}-${{ hashFiles('tools/build_sentry.sh') }}
+      - name: Crash reports (sentry-native)
+        if: env.CRASH_REPORTS == '1'
+        run: make deps-sentry
+      - uses: actions/cache/save@v4
+        if: env.CRASH_REPORTS == '1' && steps.sentry.outputs.cache-hit != 'true'
+        with:
+          path: build/sentry
+          key: ${{ steps.sentry.outputs.cache-primary-key }}
       - name: Compiler for the player's machine
         run: tools/fetch_zig.sh
       # (make dist: the exe holds no game code, no GPL codec libraries)
@@ -222,6 +275,15 @@ jobs:
       #  manifest, update-windows.txt, which keeps its name)
       - name: Release zip
         run: make -j"$(nproc)" dist
+      - name: Debug symbols to Sentry
+        if: env.CRASH_REPORTS == '1'
+        continue-on-error: true  # (Sentry being down never stops a build)
+        env: { SENTRY_AUTH_TOKEN: '${{ secrets.SENTRY_AUTH_TOKEN }}', SENTRY_ORG: '${{ vars.SENTRY_ORG }}', SENTRY_PROJECT: '${{ vars.SENTRY_PROJECT }}' }
+        run: tools/sentry_symbols.sh build/win-release/lasrecomp.exe build/win-release/lasrecomp.pdb build/win-release/crashpad_handler.exe
+      # (the runner's own Python: MSYS2 here has none)
+      - name: Third-party notices in the zip (#868)
+        shell: pwsh
+        run: python tools/notices.py package (Get-ChildItem build/dist/*.zip).FullName
       - name: No game files or generated C
         run: |
           D="build/dist/LAS Recomp"
@@ -258,9 +320,11 @@ jobs:
         with:
           ref: ${{ needs.check.outputs.sha }}
       # MSYS2 CLANGARM64, as nightly.yml's Windows on ARM build
+      # MSYS2 on C: (NTFS): on the runner's ReFS D: clang.exe (a hard link of clang++.exe) builds .c files as C++
       - uses: msys2/setup-msys2@v2
         with:
           msystem: CLANGARM64
+          location: C:\ci-msys2
           update: true
           install: make git curl tar xz diffutils zip unzip
           pacboy: clang:p lld:p sdl3:p vulkan-devel:p shaderc:p spirv-tools:p pkgconf:p vulkan-memory-allocator:p
@@ -286,6 +350,10 @@ jobs:
       # (make dist: the exe holds no game code, no GPL codec libraries)
       - name: Release zip
         run: make -j"$(nproc)" dist
+      # (the runner's own Python: MSYS2 here has none)
+      - name: Third-party notices in the zip (#868)
+        shell: pwsh
+        run: python tools/notices.py package (Get-ChildItem build/dist/*.zip).FullName
       - name: No game files or generated C
         run: |
           D="build/dist/LAS Recomp"
@@ -340,6 +408,8 @@ jobs:
           for t in aarch64-macos x86_64-linux aarch64-linux x86_64-windows aarch64-windows; do LLD_TARGET=$t tools/fetch_lld.sh; done
       - name: Kit
         run: make -j"$(sysctl -n hw.ncpu)" ios-kit
+      - name: Third-party notices in the kit and its app (#868)
+        run: python3 tools/notices.py package build/dist/*.laskit
       # bundle_ios.sh checked the executable; here the whole app: no game code in any Mach-O (f_70...: the game's own
       # addresses, under --dyn-base too), no game files; and the kit as the runtime reads it: the app under Payload/,
       # no symlink entries in it (an iOS install drops them; zipinfo's 'l'), every host's linker in it
@@ -382,6 +452,13 @@ jobs:
       matrix:
         # (aarch64 only for a test build: check's linux output)
         include: ${{ fromJSON(needs.check.outputs.linux || '[{"arch":"x86_64","runner":"ubuntu-24.04"}]') }}
+    # opt-in crash reports (runtime/crashreport.cpp): built in only when the SENTRY_DSN secret exists; reports
+    # need the player's yes. Debug symbols go up when SENTRY_AUTH_TOKEN (and the SENTRY_ORG / SENTRY_PROJECT
+    # variables) exist too.
+    env:
+      CRASH_REPORTS: ${{ secrets.SENTRY_DSN != '' && matrix.arch == 'x86_64' && '1' || '' }}
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+      SENTRY_ENV: release
     steps:
       - uses: actions/checkout@v4
         with:
@@ -393,8 +470,27 @@ jobs:
         with:
           path: build/linux/${{ matrix.arch }}/deps
           key: deps-linux-${{ matrix.arch }}-${{ hashFiles('tools/linux/build_deps.sh', 'tools/linux/Containerfile') }}
+      - name: Crash reports cache
+        id: sentry
+        if: env.CRASH_REPORTS == '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: build/linux/x86_64/sentry
+          key: sentry-linux-x86_64-${{ hashFiles('tools/build_sentry.sh', 'tools/linux/Containerfile') }}
       - name: AppImage
         run: make appimage ARCH=${{ matrix.arch }}
+      - name: Debug symbols to Sentry
+        if: env.CRASH_REPORTS == '1'
+        continue-on-error: true  # (Sentry being down never stops a build)
+        env: { SENTRY_AUTH_TOKEN: '${{ secrets.SENTRY_AUTH_TOKEN }}', SENTRY_ORG: '${{ vars.SENTRY_ORG }}', SENTRY_PROJECT: '${{ vars.SENTRY_PROJECT }}' }
+        run: tools/sentry_symbols.sh build/linux/x86_64/game/lasrecomp build/linux/x86_64/game/crashpad_handler
+      - uses: actions/cache/save@v4  # (tools/linux/package.sh built it in the container)
+        if: env.CRASH_REPORTS == '1' && steps.sentry.outputs.cache-hit != 'true'
+        with:
+          path: build/linux/x86_64/sentry
+          key: ${{ steps.sentry.outputs.cache-primary-key }}
+      - name: Third-party notices in the AppImage (#868)
+        run: python3 tools/notices.py package build/dist/*.AppImage
       # saved once complete (shaderc: build_deps.sh's last part), even when a
       # later part of the build fails
       - uses: actions/cache/save@v4
@@ -409,6 +505,7 @@ jobs:
       - name: Tarball
         run: |
           make tarball ARCH=${{ matrix.arch }}
+          python3 tools/notices.py package build/dist/*.tar.gz  # (third-party notices, #868)
           ls -la build/dist
       - name: Data folder rules
         run: tools/linux/check_portable.sh ${{ matrix.arch }}
@@ -446,9 +543,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          # (the newest stamp: during a round nightly_publish.sh uploads the new file before it deletes the old one)
+          # (the newest stamp: during a round nightly_publish.sh uploads the new file before it deletes the old one;
+          # either name, ReAwakening- or the old LAS.Recomp-: sorted by the stamp)
           NAME=$(gh release view nightly --json assets -q '.assets[].name' |
-                 grep -E '^LAS\.Recomp-nightly-[0-9]{12}-[0-9a-f]{7}-linux-aarch64\.AppImage$' | sort | tail -1 || true)
+                 grep -E '^(LAS\.Recomp|ReAwakening)-nightly-[0-9]{12}-[0-9a-f]{7}-linux-aarch64\.AppImage$' | sort -t- -k3,3 | tail -1 || true)
           [ -n "$NAME" ] || { echo "::error::no linux-aarch64 AppImage on the nightly release"; exit 1; }
           STAMP=$(cut -d- -f3 <<< "$NAME"); COMMIT=$(cut -d- -f4 <<< "$NAME")
           mkdir -p dl build/dist
@@ -460,7 +558,8 @@ jobs:
           grep -aq "nightly-$STAMP-$COMMIT" dl/squashfs-root/usr/bin/lasrecomp || { echo "::error::$NAME is not nightly-$STAMP-$COMMIT inside"; exit 1; }
           # (as the linux job's check)
           tools/linux/check_no_game_code.sh dl/squashfs-root
-          cp "dl/$NAME" "build/dist/LAS Recomp-$VERSION-linux-aarch64.AppImage"
+          python3 tools/notices.py package dl/squashfs-root  # (third-party notices, #868)
+          cp "dl/$NAME" "build/dist/ReAwakening-$VERSION-linux-aarch64.AppImage"
           # the same round's tarball, when that nightly has one (nightlies from before the tarball don't: then the
           # release has no linux-aarch64 tarball, and says nothing of it)
           TNAME=${NAME%.AppImage}.tar.gz
@@ -471,7 +570,8 @@ jobs:
             mkdir dl/tar && tar -xzf "dl/$TNAME" -C dl/tar
             grep -aq "nightly-$STAMP-$COMMIT" "dl/tar/LAS Recomp/usr/bin/lasrecomp" || { echo "::error::$TNAME is not nightly-$STAMP-$COMMIT inside"; exit 1; }
             tools/linux/check_no_game_code.sh "dl/tar/LAS Recomp"
-            cp "dl/$TNAME" "build/dist/LAS Recomp-$VERSION-linux-aarch64.tar.gz"
+            python3 tools/notices.py package "dl/tar/LAS Recomp"
+            cp "dl/$TNAME" "build/dist/ReAwakening-$VERSION-linux-aarch64.tar.gz"
           else echo "::warning::no $TNAME on the nightly release: no linux-aarch64 tarball in this release"; fi
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           ls -la build/dist
@@ -538,7 +638,8 @@ jobs:
           APK=android/app/build/outputs/apk/release/app-release.apk
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs "$APK"
           tools/check_apk.sh "$APK"
-          mkdir -p build/dist && cp "$APK" "build/dist/LAS Recomp-$VERSION-android.apk" && ls -la build/dist
+          python3 tools/notices.py package "$APK"  # (third-party notices at its root, #868)
+          mkdir -p build/dist && cp "$APK" "build/dist/ReAwakening-$VERSION-android.apk" && ls -la build/dist
       - uses: actions/upload-artifact@v4
         with:
           name: android
@@ -627,7 +728,7 @@ jobs:
             gh release view "$TAG" --json url,assets -q '.url, (.assets[] | "\(.name) \(.size)")'
             exit 0
           fi
-          # (GitHub stores asset names with dots for spaces: LAS.Recomp-<version>-...)
+          # (GitHub stores asset names with dots for spaces: ReAwakening-<version>-...)
           {
             echo "Release notes: (to be written)"
             echo

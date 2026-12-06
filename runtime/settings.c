@@ -34,8 +34,8 @@ const char *const g_screen_filters[N_SCREEN_FILTERS] = {LN("Off"), LN("Game Boy"
 static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "gameboy", "gameboy_color", "grayscale"};  // (else: off)
 const char *const g_audio_outs[N_AUDIO_OUTS] = {LN("Stereo"), LN("5.1")};
 static const char *const k_audio_out_keys[N_AUDIO_OUTS] = {"stereo", "5.1"};  // (else: stereo)
-const char *const g_weathers[N_WEATHERS] = {LN("Off"), LN("Rain"), LN("Snow"), LN("Storm"), LN("Blizzard"), LN("Random")};
-static const char *const k_weather_keys[N_WEATHERS] = {"off", "rain", "snow", "storm", "blizzard", "random"};  // (else: off)
+const char *const g_weathers[N_WEATHERS] = {LN("Off"), LN("Rain"), LN("Snow"), LN("Storm"), LN("Blizzard"), LN("Random"), LN("On")};
+static const char *const k_weather_keys[N_WEATHERS] = {"off", "rain", "snow", "storm", "blizzard", "random", "on"};  // (else: off)
 const char *const g_text_speeds[N_TEXT_SPEEDS] = {LN("Normal"), LN("Fast"), LN("Instant")};
 static const char *const k_text_speed_keys[N_TEXT_SPEEDS] = {"normal", "fast", "instant"};  // (else: normal)
 
@@ -46,6 +46,7 @@ const char *touch_control_name(int i) {
 }
 
 Settings g_settings = {
+    .crash_reports = -1,
     .aspect = ASPECT_UNLOCKED,
     .hud_pos = PLAT_TOUCH ? HUD_EDGES : HUD_CENTERED,  // (phones and tablets: as before the setting, clear of the thumbs)
     .dyn_min = 540,
@@ -59,6 +60,8 @@ Settings g_settings = {
     .rumble_strength = 100,
     .controller_light = true,
     .show_fps = FPS_OFF,
+    .notify_devices = true,
+    .discord_presence = true,
     .fps_corner = FPS_TOP_LEFT,
     .touch_opacity = 0.6f,
     .touch_edit_button = true,
@@ -70,6 +73,7 @@ Settings g_settings = {
     .chaos_letters = CHAOS_LETTERS_MAP,
     .diff_damage = 1.0f,
     .walk_speed = 1.0f,
+    .season_follow = {true, true, true},
     .walk_speed_dungeons = false,
     .coop_players = 1,
     .coop_collision = false,
@@ -232,7 +236,8 @@ void settings_resolve_defaults(bool integrated) {
 // Keys whose value may be empty (the rest: a line without one is skipped)
 static bool value_optional(const char *key) {
     return !strcmp(key, "rando_seed") || !strcmp(key, "rando_last") || !strcmp(key, "cosmetics_seed") ||
-           !strcmp(key, "laonline_relay") || !strcmp(key, "laonline_relays") || !strcmp(key, "laonline_name");
+           !strcmp(key, "laonline_relay") || !strcmp(key, "laonline_relays") || !strcmp(key, "laonline_name") ||
+           !strcmp(key, "season_follow");  // (empty: no row follows the Cycle)
 }
 
 // The online settings (LA-Online), one row each: the ini key, the field, and its range - a value out of it, or not a
@@ -316,6 +321,8 @@ static bool settings_apply(const char *key, const char *val) {
         for (int i = 0; i < N_FPS_CORNERS; i++)
             if (!strcmp(val, corners[i])) g_settings.show_fps = i;
     }
+    else if (!strcmp(key, "notify_devices")) g_settings.notify_devices = atoi(val) != 0;
+    else if (!strcmp(key, "discord_presence")) g_settings.discord_presence = atoi(val) != 0;
     else if (!strcmp(key, "fps_advanced")) g_settings.fps_advanced = atoi(val) != 0;
     else if (!strcmp(key, "fps_corner")) {
         static const char *const corners[] = {"off", "top_left", "top_right", "bottom_left", "bottom_right"};
@@ -323,6 +330,7 @@ static bool settings_apply(const char *key, const char *val) {
             if (!strcmp(val, corners[i])) g_settings.fps_corner = i;
     }
     else if (!strcmp(key, "frame_interp")) g_settings.frame_interp = atoi(val) != 0;
+    else if (!strcmp(key, "achievement_popups")) g_settings.achievement_popups = atoi(val) != 0;
     else if (!strcmp(key, "metal_hud")) g_settings.metal_hud = atoi(val) != 0;
     else if (!strcmp(key, "resolution")) {  // (auto: never chosen, the GPU's default)
         int n = atoi(val);
@@ -398,9 +406,11 @@ static bool settings_apply(const char *key, const char *val) {
     }
     else if (!strcmp(key, "tracker")) g_settings.tracker = atoi(val) != 0;
     else if (!strcmp(key, "tracker_filters")) g_settings.tracker_filters = atoi(val);
-    else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0;
     else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0;
+    else if (!strcmp(key, "popups_asked")) g_settings.popups_asked = atoi(val) != 0;
     else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
+    else if (!strcmp(key, "crash_reports")) g_settings.crash_reports = atoi(val) > 0 ? 1 : atoi(val) == 0 ? 0 : -1;
+    else if (!strcmp(key, "old_app_asked")) g_settings.old_app_asked = atoi(val) != 0;
     else if (!strcmp(key, "chaos_letters"))
         g_settings.chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
     else if (!strcmp(key, "cheat_hearts")) g_settings.cheat_hearts = atoi(val) != 0;
@@ -465,6 +475,9 @@ static bool settings_apply(const char *key, const char *val) {
     else if (!strcmp(key, "leaves")) col_parse(&g_settings.leaves, val);
     else if (!strcmp(key, "grass")) col_parse(&g_settings.grass, val), col_fix(&g_settings.grass, COL_SLOT_GRASS);
     else if (!strcmp(key, "sand")) col_parse(&g_settings.sand, val);
+    else if (!strcmp(key, "season")) g_settings.season_cycle = !strcmp(val, "cycle") || !strcmp(val, "random");  // (random: a test build's name)
+    else if (!strcmp(key, "season_follow"))  // (the rows that follow the Cycle: "leaves,grass,sand", "" none)
+        for (int i = 0; i < 3; i++) g_settings.season_follow[i] = strstr(val, (const char *[]){"leaves", "grass", "sand"}[i]) != NULL;
     else if (!strcmp(key, "water")) col_parse(&g_settings.water, val);
     else if (!strcmp(key, "fences")) col_parse(&g_settings.fences, val);
     else if (!strcmp(key, "walls")) col_parse(&g_settings.walls, val), col_fix(&g_settings.walls, COL_SLOT_WALLS);
@@ -640,7 +653,7 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (f) {
         char line[1280];  // (laonline_relays: up to 1023 characters)
-        bool tip_key = false, aspect_key = false;
+        bool aspect_key = false, popups_key = false;
         while (fgets(line, sizeof line, f)) {
             line[strcspn(line, "\r\n")] = 0;
             char key[64];
@@ -650,13 +663,14 @@ void settings_load(void) {
             int o = find_override(key);
             if (o >= 0) str_add(&g_ovr[o].file_lines, line);  // (kept for settings_save)
             if (fields != 2 && !value_optional(key)) continue;
-            if (!strcmp(key, "menu_tip_seen")) tip_key = true;
             if (!strcmp(key, "aspect_asked")) aspect_key = true;
+            if (!strcmp(key, "popups_asked")) popups_key = true;
             settings_apply(key, val);
         }
         fclose(f);
-        if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
         if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
+        // (a file from before the question: asked on the next PLAY, unless popups were turned on already)
+        if (!popups_key && g_settings.achievement_popups) g_settings.popups_asked = true;
         LOG("[settings] loaded %s\n", SETTINGS_FILE);
     }
     apply_overrides();
@@ -688,9 +702,12 @@ static void write_settings(FILE *f) {
         fprintf(f, "fps_corner = %s\n", corners[c > 0 && c < N_FPS_CORNERS ? c : FPS_TOP_LEFT]);
         fprintf(f, "fps_advanced = %d\n", g_settings.fps_advanced);
     }
+    fprintf(f, "notify_devices = %d\n", g_settings.notify_devices);
+    fprintf(f, "discord_presence = %d\n", g_settings.discord_presence);
     fprintf(f, "frame_interp = %d\n", g_settings.frame_interp);
 #ifdef __APPLE__
     fprintf(f, "metal_hud = %d\n", g_settings.metal_hud);
+    fprintf(f, "achievement_popups = %d\n", g_settings.achievement_popups);
 #endif
     fprintf(f, "upscaler = %s\n", g_settings.upscaler_auto ? "auto" : g_settings.upscaler == UPSCALE_METALFX ? "metalfx" :
                                    g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "bilinear");
@@ -739,8 +756,10 @@ static void write_settings(FILE *f) {
     fprintf(f, "tracker = %d\n", g_settings.tracker);
     if (g_settings.tracker_filters >= 0) fprintf(f, "tracker_filters = %d\n", g_settings.tracker_filters);
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
-    fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
+    fprintf(f, "popups_asked = %d\n", g_settings.popups_asked);
     fprintf(f, "onedrive_kept = %d\n", g_settings.onedrive_kept);
+    fprintf(f, "old_app_asked = %d\n", g_settings.old_app_asked);
+    fprintf(f, "crash_reports = %d\n", g_settings.crash_reports);
     static const char *const letters[] = {"off", "explored", "map"};
     fprintf(f, "chaos_letters = %s\n", letters[g_settings.chaos_letters]);
     fprintf(f, "cheat_hearts = %d\ncheat_ammo = %d\ncheat_rupees = %d\n", g_settings.cheat_hearts, g_settings.cheat_ammo,
@@ -780,6 +799,9 @@ static void write_settings(FILE *f) {
         col_format(cols[i].c, v, sizeof v);
         fprintf(f, "%s = %s\n", cols[i].key, v);
     }
+    fprintf(f, "season = %s\n", g_settings.season_cycle ? "cycle" : "colors");
+    fprintf(f, "season_follow = %s%s%s\n", g_settings.season_follow[0] ? "leaves," : "", g_settings.season_follow[1] ? "grass," : "",
+            g_settings.season_follow[2] ? "sand" : "");
     fprintf(f, "enemy_colours = %s\n", k_enemy_colour_keys[g_settings.enemy_colours]);
     fprintf(f, "screen_filter = %s\n", k_screen_filter_keys[g_settings.screen_filter]);
     fprintf(f, "weather = %s\n", k_weather_keys[g_settings.weather]);

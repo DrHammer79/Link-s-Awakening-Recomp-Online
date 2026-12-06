@@ -16,7 +16,7 @@ android {
     defaultConfig {
         // (nightly builds: .github/workflows/nightly.yml installs them as their own app, beside the release one)
         applicationId = System.getenv("LARECOMP_APPLICATION_ID") ?: "com.lasrecomp.android"
-        manifestPlaceholders["appLabel"] = System.getenv("LARECOMP_APP_LABEL") ?: "LAS Recomp"
+        manifestPlaceholders["appLabel"] = System.getenv("LARECOMP_APP_LABEL") ?: "ReAwakening"
         minSdk = 30
         targetSdk = 36
         // (release.yml and nightly.yml set the build's version and a code that grows)
@@ -58,6 +58,7 @@ android {
             jniLibs.srcDirs(gen.get().asFile.resolve("jniLibs"))
             assets.srcDirs(gen.get().asFile.resolve("assets"))
             res.srcDirs("src/main/res", gen.get().asFile.resolve("res"))
+            resources.srcDirs(gen.get().asFile.resolve("root"))  // (files at the .apk's root: THIRD-PARTY-NOTICES.txt)
         }
     }
 
@@ -85,6 +86,8 @@ val prepareLasRecomp by tasks.registering {
     val res = mapOf(
         "Baloo2-SemiBold.ttf" to "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf",
         "Baloo2-OFL.txt" to "third_party/fonts/Baloo2/OFL.txt",
+        "HyliaSerifBeta-Regular.otf" to "third_party/fonts/HyliaSerif/HyliaSerifBeta-Regular.otf",
+        "HyliaSerif-README.md" to "third_party/fonts/HyliaSerif/README.md",
         "BIZUDPGothic-Regular.ttf" to "third_party/fonts/BIZUDPGothic/BIZUDPGothic-Regular.ttf",
         "BIZUDPGothic-OFL.txt" to "third_party/fonts/BIZUDPGothic/OFL.txt",
         "DejaVuSans.ttf" to "third_party/fonts/DejaVu/DejaVuSans.ttf",
@@ -100,10 +103,14 @@ val prepareLasRecomp by tasks.registering {
         // the game code builder's compiler (android/deps/build_gen_deps.sh): zig as lib*.so, the only files Android
         // runs from an app (the generator itself is in libmain.so: runtime/gen/)
         listOf("zig/libzig.so").map { deps.resolve("gen/$it") }
-    inputs.files(res.values, libs)
+    // the licence texts of everything above and in gen.zip (tools/notices.py), at the root of the .apk as in every
+    // release package (#868)
+    val notices = repo.resolve("THIRD-PARTY-NOTICES.txt")
+    inputs.files(res.values, libs, notices)
     outputs.dir(gen)
     doLast {
         val out = gen.get().asFile
+        notices.copyTo(out.resolve("root/THIRD-PARTY-NOTICES.txt"), overwrite = true)
         for (lib in libs) lib.copyTo(out.resolve("jniLibs/arm64-v8a/${lib.name}"), overwrite = true)
         for ((name, f) in res) f.copyTo(out.resolve("assets/res/$name"), overwrite = true)
     }

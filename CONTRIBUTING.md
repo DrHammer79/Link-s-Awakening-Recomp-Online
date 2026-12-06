@@ -1,4 +1,4 @@
-# Contributing to LAS Recomp
+# Contributing to ReAwakening
 
 Thanks for wanting to help! Bug reports, randomizer logic fixes, testing on different hardware and code
 contributions are all welcome.
@@ -29,7 +29,7 @@ Report bugs as a [GitHub issue](https://github.com/peiikai/LASRecomp/issues). Pl
 - your platform (macOS / Windows / Linux / Android / iPhone / iPad), hardware (CPU, GPU) and window size / aspect ratio
 - what you did, what happened, and what you expected
 - for randomizer problems: the **seed ID** (Randomizer, the seed's Copy seed ID), the settings, and where you got stuck
-  (area / room, which items you had). A seed ID reproduces the exact seed on the same LAS Recomp version.
+  (area / room, which items you had). A seed ID reproduces the exact seed on the same ReAwakening version.
 - a screenshot or short clip if it's visual
 - the log: `lasrecomp.log` in the data folder (see "Where files live" in the README), always the latest run - or if
   the problem was in an earlier run, that run's `lasrecomp-backup-*.log` (by date modified)
@@ -98,6 +98,10 @@ with the app; no Python is needed for it.
 - `runtime/rando/` - the randomizer: seed generation (`solve/`), the game files a seed changes (`apply/`), the file
   formats (`fmt/`). See [docs/randomizer.md](docs/randomizer.md).
 - `third_party/LAS-Randomizer` - the licence of LAS-Randomizer (MIT), whose randomizer `runtime/rando/` is ported from.
+- `licenses/` - the license text of each third-party component the release packages carry, made by
+  `tools/notices.py`, which also writes `THIRD-PARTY-NOTICES.txt` (shipped at the root of every package). When you add
+  a bundled library or change a pinned version, update its entry in `tools/notices.py`, then run
+  `python3 tools/notices.py fetch <id>` and `python3 tools/notices.py build`.
 
 ## Testing your change
 
@@ -130,6 +134,14 @@ The comparison checks every generated C file byte-for-byte.
 New menu text is written in English. Run `python3 tools/menu_strings.py check` to see what each language is missing;
 untranslated text shows in English.
 
+The app is called ReAwakening. CI fails a pull request that adds `LAS Recomp` to text players read (menus, messages,
+the README and docs). Run `python3 tools/check_old_name.py` to check before you push. Folder names, `LAS Recomp.app`
+and log lines keep the old name; the full list is at the top of that file.
+
+`python3 tools/notices.py check` checks that `licenses/` and `THIRD-PARTY-NOTICES.txt` match the component list;
+`python3 tools/notices.py package <file>` checks a built .zip, .tar.gz, .dmg, .AppImage, .apk or .laskit carries the
+notices.
+
 `python tools/test_save.py` exercises the production save handlers against temporary files, without game data.
 
 `python tools/test_powerup_music.py` checks power-up music toggles, guest-state preservation and reboot resets without game data.
@@ -149,6 +161,10 @@ The updater: `tools/test_update.cpp` (manifest, signature, the swap and its roll
 `python3 tools/test_spirv_varyings.py` checks the Vulkan backend's varying renumbering (on for Mesa drivers, for PanVK
 before 26.1) on synthetic SPIR-V pairs: a vertex, tessellation evaluation or geometry shader with a fragment shader,
 and the cases it must leave alone. It needs a C compiler and SPIRV-Tools.
+
+`clang -O2 -pthread tools/test_soft_tracking.c -o build/test-soft-tracking && build/test-soft-tracking` checks the
+Linux soft page write tracking (mprotect + fault handler) against writer threads and a querying thread. It needs 4K
+pages: Linux, or macOS with `-arch x86_64` (Rosetta).
 
 Build-cache regression tests use synthetic inputs and the production scheduler:
 `python tools/test_build_cache.py` and `python tools/test_gamebuild_resume.py`.

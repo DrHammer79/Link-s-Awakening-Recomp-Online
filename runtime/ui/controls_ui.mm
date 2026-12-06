@@ -113,7 +113,7 @@ static int list_devices(Device *d, int cap) {
     }
     SDL_free(ids);
     if (!n) d[n].id = 0, d[n].pad = true, d[n].fam = pad_fam(0), snprintf(d[n].name, sizeof d[n].name, LN("Controller")), n++;
-    d[n].id = 0, d[n].pad = false, d[n].fam = 0, snprintf(d[n].name, sizeof d[n].name, LN("Keyboard")), n++;
+    d[n].id = 0, d[n].pad = false, d[n].fam = 0, snprintf(d[n].name, sizeof d[n].name, LN("Mouse & Keyboard")), n++;
     return n;
 }
 
@@ -284,7 +284,7 @@ static void configure_inputs(float scale) {
             }
             bool waiting = cd == dev && cs == b.slot, las = b.slot >= BIND_UI_CONFIRM, menu = b.slot >= BIND_MENU_1 && !las;
             char val[64];
-            if (waiting) snprintf(val, sizeof val, g_dev_pad ? L("Press a button...  %d") : L("Press a key...  %d"), (ms + 999) / 1000);
+            if (waiting) snprintf(val, sizeof val, g_dev_pad ? L("Press a button...  %d") : L("Press a key or click...  %d"), (ms + 999) / 1000);
             else if (menu) menu_label(b.slot - BIND_MENU_1, fam, val, sizeof val);
             else if (las) snprintf(val, sizeof val, "%s", bind_pad_label(bind_ui_host(b.slot), fam));
             else snprintf(val, sizeof val, "%s", g_dev_pad ? bind_pad_label(bind_pad_host(b.slot), fam) : bind_key_label(g_bind_key[b.slot]));
@@ -649,8 +649,8 @@ extern "C" void controls_tab_draw(float scale) {
         static const char *const names[] = {LN("Right (Switch)"), LN("Bottom (Xbox / PlayStation)")};
         int i = g_settings.face_by_label;
         if (opt_choice("Confirm button", &i, names, 2, 0,
-                       "Which button is A in the game. LAS Recomp's menus use the same button to confirm, so Back is "
-                       "the same in both. Right: as on Switch. Bottom: as on Xbox and PlayStation. To set LAS Recomp's "
+                       "Which button is A in the game. ReAwakening's menus use the same button to confirm, so Back is "
+                       "the same in both. Right: as on Switch. Bottom: as on Xbox and PlayStation. To set ReAwakening's "
                        "menu buttons yourself, use Configure inputs > LAS Menu."))
             g_settings.face_by_label = i != 0;
     }

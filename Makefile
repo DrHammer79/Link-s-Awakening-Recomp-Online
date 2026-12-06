@@ -1,4 +1,4 @@
-# LAS Recomp build
+# ReAwakening (LAS Recomp) build
 # macOS: Homebrew clang/SDL3/FFmpeg, Metal renderer.
 # Windows: MSYS2 UCRT64 shell (see docs/BUILD-windows.md), clang + Vulkan renderer.
 # Linux: clang + Vulkan renderer, x86-64 or aarch64 (see docs/linux.md).
@@ -203,6 +203,40 @@ OSFLAGS  += -DLARECOMP_DYN_BASE
 DYNFLAG  := -DLARECOMP_DYN_BASE
 endif
 
+# Opt-in crash reports (runtime/crashreport.cpp): CRASH_REPORTS=1 links sentry-native from SENTRY (`make deps-sentry`,
+# tools/build_sentry.sh) and puts its crashpad_handler next to the program. SENTRY_DSN: where reports go (CI: the
+# repository secret; tests can give one at run time instead, LARECOMP_SENTRY_DSN). SENTRY_ENV: the reports'
+# environment (release, nightly). macOS, Windows x64 and Linux x86-64 only; elsewhere, or without CRASH_REPORTS=1,
+# crash reports are compiled out.
+SENTRY     ?= $(CURDIR)/build/sentry
+SENTRY_DSN ?=
+SENTRY_ENV ?= development
+CR_OK := $(if $(filter macos,$(PLATFORM)),1,$(if $(filter linux,$(PLATFORM)),$(if $(filter x86_64,$(ARCH)),1),$(if $(filter windows,$(PLATFORM)),$(if $(filter-out aarch64,$(WINARCH)),1))))
+ifeq ($(CRASH_REPORTS)$(CR_OK),11)
+GIT_BRANCH ?= $(or $(GITHUB_REF_NAME),$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null),unknown)
+CR_FLAGS := -DLARECOMP_SENTRY=1 -DSENTRY_BUILD_STATIC=1 -I$(SENTRY)/include -DLARECOMP_SENTRY_DSN='"$(SENTRY_DSN)"' \
+            -DLARECOMP_SENTRY_ENV='"$(SENTRY_ENV)"' -DLARECOMP_GIT_BRANCH='"$(GIT_BRANCH)"'
+CR_HANDLER := $(dir $(EXE))crashpad_handler$(if $(filter windows,$(PLATFORM)),.exe)
+# Windows: crashpad's WER module beside it too - fast-fail crashes (stack overruns, __fastfail) skip the unhandled-
+# exception filter and reach crashpad only through Windows Error Reporting
+CR_WER := $(if $(filter windows,$(PLATFORM)),$(dir $(EXE))crashpad_wer.dll)
+LDFLAGS += -L$(SENTRY)/lib -lsentry -lcrashpad_client -lcrashpad_mpack -lcrashpad_util -lmini_chromium
+ifeq ($(PLATFORM),macos)
+LDFLAGS += -lcurl -lbsm -framework IOKit -framework Security -framework ApplicationServices
+else ifeq ($(PLATFORM),linux)
+LDFLAGS += -lunwind  # (sentry-native's own copy, built with it: its stack walking)
+else ifeq ($(PLATFORM),windows)
+LDFLAGS += -lwinhttp -ldbghelp -lversion -lshlwapi -lsynchronization  # (crashpad: WaitOnAddress)
+endif
+endif
+# (the flags as a file: crashreport.o is compiled again when they change)
+CR_STAMP := $(B)/crashreport.flags
+$(shell mkdir -p $(B) && echo '$(CR_FLAGS)' | cmp -s - $(CR_STAMP) || echo '$(CR_FLAGS)' > $(CR_STAMP))
+$(B)/rt/crashreport.o: CXXFLAGS += $(CR_FLAGS)
+$(B)/rt/crashreport.o: $(CR_STAMP)
+deps-sentry:
+	MACOS_MIN=$(APP_MIN) tools/build_sentry.sh
+
 # GAMELIB_ID: what the game code library is built from (the generator, the headers it is compiled against, the
 # flags). A library with another id is rebuilt by the start screen, never loaded.
 GAMELIB_SRCS := runtime/game_addresses/versions.h $(wildcard runtime/game_addresses/patches_v*.h) \
@@ -232,6 +266,16 @@ RT_OBJ   := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/
 PATHMAP  := -ffile-prefix-map=$(CURDIR)=. $(if $(filter windows,$(PLATFORM)),-ffile-prefix-map=$(shell cygpath -m '$(CURDIR)')=.)
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Iruntime/nvn $(EXPORTFLAG) $(DEPINC) $(OSFLAGS) $(PATHMAP)
 CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime/nvn $(EXPORTFLAG) $(DEPINC) $(PATHMAP) $(DYNFLAG)
+
+# Windows with crash reports: CodeView debug info in a .pdb beside the exe, which CI uploads to Sentry
+# (tools/sentry_symbols.sh) so reports name functions; the release package doesn't ship it
+ifneq ($(CR_HANDLER),)
+ifeq ($(PLATFORM),windows)
+RTFLAGS  += -gcodeview
+CXXFLAGS += -gcodeview
+LDFLAGS  += -Wl,--pdb=$(B)/lasrecomp.pdb
+endif
+endif
 
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB))
 
@@ -301,16 +345,28 @@ $(B)/rt/%.o: runtime/%.m $(RT_HDRS)
 # linked to a temp file, then renamed over: a copy of the game still running keeps its (old) file - relinking in
 # place gets running copies killed by macOS (code signature of the changed pages). The temp file keeps the real name
 # (in a folder of its own): on Windows the import library records the name the game code library loads it by.
-$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(MINIZ_OBJ)
+$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(MINIZ_OBJ) | $(CR_HANDLER) $(CR_WER)
 	@mkdir -p $(dir $@)link
 	$(CXX) -o $(dir $@)link/$(notdir $@) $^ $(LDFLAGS)
 	mv -f $(dir $@)link/$(notdir $@) $@
+
+ifneq ($(CR_HANDLER),)
+$(CR_HANDLER): $(SENTRY)/bin/$(notdir $(CR_HANDLER))
+	@mkdir -p $(dir $@)
+	cp -f $< $@
+ifneq ($(CR_WER),)
+$(CR_WER): $(CR_HANDLER)
+	cp -f $$(ls $(SENTRY)/bin/crashpad_wer.dll $(SENTRY)/lib/crashpad_wer.dll 2>/dev/null | head -1) $@
+endif
+endif
 
 # its id file (<library>.id) says what it was built from without loading it (runtime/gamelib.c)
 $(GAMELIB): $(GEN_OBJ) | $(EXE)
 	$(CC) $(GAMELIB_LDFLAGS) -o $@.tmp $^
 	mv -f $@.tmp $@
 	echo $(GAMELIB_FULL_ID) > $@.id
+
+$(B)/rt/achievements.o: runtime/achievement_rules.inc
 
 $(B)/rt/ui/%.o: runtime/ui/%.mm $(RT_HDRS)
 	@mkdir -p $(dir $@)
@@ -347,13 +403,19 @@ gen-objs: $(GEN_OBJ)
 # Runtime objects only (no generated code, no link): quick compile check
 runtime-objs: $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ)
 
-$(B)/rt/platform/windows_rc.o: runtime/platform/windows.rc docs/icon/icon.ico runtime/platform/windows.manifest
+# (the exe's version details from this build's version: windows_version.h, written here, read by windows.rc. The
+#  numbers from a release tag - v1.2.3, beta_6.1 - and 0,0,0,0 for nightly and test builds)
+WIN_VERNUM0 := 0,0,0,0
+WIN_VERNUM = $(or $(shell echo '$(VERSION)' | sed -n -e 's/^v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\)$$/\1,\2,\3,0/p' \
+    -e 's/^beta_\([0-9]*\)\.\([0-9]*\)$$/0,\1,\2,0/p' -e 's/^beta_\([0-9]*\)$$/0,\1,0,0/p'),$(WIN_VERNUM0))
+$(B)/rt/platform/windows_rc.o: runtime/platform/windows.rc docs/icon/icon.ico runtime/platform/windows.manifest runtime/ui/launcher.mm
 	@mkdir -p $(dir $@)
-	$(WINDRES) -I docs/icon -I runtime/platform -O coff $< -o $@
+	printf '#define LAS_VERSION_NUM %s\n#define LAS_VERSION_STR "%s"\n' '$(WIN_VERNUM)' '$(VERSION)' > $(dir $@)windows_version.h
+	$(WINDRES) -I docs/icon -I runtime/platform -I $(dir $@) -O coff $< -o $@
 
 VERSION  := $(shell sed -n 's/^\#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
 
-# macOS: build/LAS Recomp.app, runs on macOS $(APP_MIN)+: the game rebuilt for that in build/mac15 against build/deps
+# macOS: build/ReAwakening.app, runs on macOS $(APP_MIN)+: the game rebuilt for that in build/mac15 against build/deps
 # (`make deps`: SDL3 and LGPL FFmpeg from pinned sources), packaged by tools/bundle_macos.sh. No game files or fonts.
 APP_MIN  := 15.0
 APP_B    := build/mac15
@@ -363,7 +425,7 @@ deps-ios:
 	IOS_MIN=$(IOS_MIN) tools/build_deps_ios.sh
 deps-ios-sim:
 	SIM=1 IOS_MIN=$(IOS_MIN) tools/build_deps_ios.sh
-# iOS: build/ios/LAS Recomp.app and build/dist/LAS Recomp-<version>-iOS.ipa, signed with TEAM_ID / PROFILE
+# iOS: build/ios/LAS Recomp.app and build/dist/ReAwakening-<version>-iOS.ipa, signed with TEAM_ID / PROFILE
 # (tools/bundle_ios.sh); DEVICE=<devicectl id> installs and launches it. Holds the game code: for your own devices only.
 ipa:
 	$(MAKE) PLATFORM=ios
@@ -373,7 +435,7 @@ app:
 	$(MAKE) B=$(APP_B) MACOS_MIN=$(APP_MIN) DEPS=$(CURDIR)/build/deps $(APP_B)/lasrecomp
 	MACOS_MIN=$(APP_MIN) tools/bundle_macos.sh $(APP_B)/lasrecomp
 # The iOS app without game code (build/ios-skeleton/LAS Recomp.app), and the release's iOS kit around it
-# (build/dist/LAS Recomp-<version>-iOS.laskit: a zip with the app as Payload/, a linker for each desktop, the Darwin
+# (build/dist/ReAwakening-<version>-iOS.laskit: a zip with the app as Payload/, a linker for each desktop, the Darwin
 # headers), which the start screen on any desktop completes with the library it builds there (runtime/iosexport.c).
 # Needs `make deps-ios`; the kit needs the five linkers (tools/fetch_lld.sh for each LLD_TARGET).
 ios-skeleton:
@@ -387,11 +449,11 @@ ios-sim:
 	$(MAKE) PLATFORM=ios IOS_SIM=1 build/ios-sim/lasrecomp
 	SKELETON=1 IOS_SIM=1 APP="build/ios-sim/LAS Recomp.app" IOS_MIN=$(IOS_MIN) DEPS=build/deps-ios-sim tools/bundle_ios.sh build/ios-sim/lasrecomp
 
-# macOS release disk image (the .app + an Applications shortcut to drag it onto): build/dist/LAS Recomp-<v>-macOS.dmg
+# macOS release disk image (the .app + an Applications shortcut to drag it onto): build/dist/ReAwakening-<v>-macOS.dmg
 dmg: app
 	tools/make_dmg.sh
 
-# Windows: build/dist/LAS Recomp-<version>-windows-x64.zip (before 2026-11: -windows.zip; the update manifest is still
+# Windows: build/dist/ReAwakening-<version>-windows-x64.zip (before 2026-11: -windows.zip; the update manifest is still
 # update-windows.txt), top folder "LAS Recomp/": the exe, what the start screen builds the game code with on the
 # player's machine (tools/fetch_zig.sh slimmed by tools/zig_slim.sh: its runtime built ahead of time, gamelib-src/, the
 # exe's import library)
@@ -402,7 +464,10 @@ dmg: app
 # with build/deps-win/bin first (the FFmpeg DLL names are the same as MSYS2's GPL ones). vulkan-1.dll is left
 # out: every Vulkan driver installs the loader in System32. Saves, seeds and game files go next to the exe at run time.
 # Needs: Windows 10+ x64, a Vulkan 1.3 driver, an AVX2 CPU (GENARCH x86-64-v3; checked at startup).
-# ARM64 (experimental, from an MSYS2 CLANGARM64 shell): the same steps give LAS Recomp-<version>-windows-arm64.zip.
+# ARM64 (experimental, from an MSYS2 CLANGARM64 shell): the same steps give ReAwakening-<version>-windows-arm64.zip.
+# the zip itself: ReAwakening-... (tools/dist_name.sh); the folder inside stays "LAS Recomp"
+# (every shipped self-update unpacks that folder, runtime/update.cpp)
+DIST_NAME = ReAwakening
 DIST     := build/dist/LAS Recomp
 WIN_B    := build/win-release
 # the zip's platform name, as the update check names it (runtime/ui/launcher.mm LARECOMP_PLATFORM)
@@ -416,18 +481,21 @@ dist:
 	! nm $(WIN_B)/lasrecomp.exe | grep ' f_70' >/dev/null  # (no game code inside)
 	rm -rf build/dist && mkdir -p "$(DIST)/gamelib-src"
 	cp $(WIN_B)/lasrecomp.exe $(WIN_B)/lasrecomp.dll.a "$(DIST)/"
+	if [ -f $(WIN_B)/crashpad_handler.exe ]; then cp $(WIN_B)/crashpad_handler.exe $(WIN_B)/crashpad_wer.dll "$(DIST)/"; fi  # (crash reports: CRASH_REPORTS=1)
 	tools/zig_slim.sh $(strip $(filter-out -Iruntime,$(GENFLAGS)))  # (zig with its runtime built ahead of time)
 	cp -R build/zig-slim "$(DIST)/zig"
 	cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gamelib_entry.c "$(DIST)/gamelib-src/"
 	cp docs/icon/icon_1024.png "$(DIST)/icon.png"
 	cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$(DIST)/"  # (start screen font, OFL)
 	cp third_party/fonts/Baloo2/OFL.txt "$(DIST)/Baloo2-OFL.txt"
+	cp third_party/fonts/HyliaSerif/HyliaSerifBeta-Regular.otf "$(DIST)/"  # (start screen title)
+	cp third_party/fonts/HyliaSerif/README.md "$(DIST)/HyliaSerif-README.md"
 	cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$(DIST)/"  # (last-resort fonts, free license)
 	cp third_party/fonts/DejaVu/LICENSE "$(DIST)/DejaVu-LICENSE.txt"
-	cp README.md LICENSE LICENSE-LA-Online "$(DIST)/"  # (licenses and source links of the bundled components: README "License";
+	cp README.md LICENSE LICENSE-LA-Online THIRD-PARTY-NOTICES.txt "$(DIST)/"  # (the bundled components' licence texts: tools/notices.py;
 	# LICENSE-LA-Online: online play's, this fork)
 	cp tools/recomplauncher.json "$(DIST)/"  # (launchers read it next to the program: docs/debug-hooks.md "Command line")
-	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/lasrecomp.exe | awk '(/ucrt64/ || /clangarm64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
+	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/lasrecomp.exe $$(ls $(WIN_B)/crashpad_handler.exe $(WIN_B)/crashpad_wer.dll 2>/dev/null) | awk '(/ucrt64/ || /clangarm64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    xargs -I{} cp -u {} "$(DIST)/"
 	! ls "$(DIST)" | grep -iE 'x264|x265|xvid|postproc'  # (no GPL codec libraries in the release)
 	# (no path of this machine inside: build/deps-win, debug info, zig's runtime. Not on CI: its paths name no one)
@@ -435,9 +503,9 @@ dist:
 	    case "$$(basename "$$(cygpath -u "$$USERPROFILE")")" in runner|runneradmin) h= ;; *) h=$$(cygpath -m "$$USERPROFILE") ;; esac; \
 	    ! grep -rlaiF -e "$(CURDIR)" -e "$$(cygpath -m '$(CURDIR)')" -e "$$(cygpath -w '$(CURDIR)')" \
 	        $${h:+-e "$$h" -e "$$(cygpath -w "$$h")"} "$(DIST)"; fi
-	cd build/dist && if command -v zip >/dev/null; then zip -qr "LAS Recomp-$(VERSION)-$(WINZIP).zip" "LAS Recomp"; \
-	    else /c/Windows/System32/tar.exe -a -cf "LAS Recomp-$(VERSION)-$(WINZIP).zip" "LAS Recomp"; fi
-	@echo "build/dist/LAS Recomp-$(VERSION)-$(WINZIP).zip"
+	cd build/dist && if command -v zip >/dev/null; then zip -qr "$(DIST_NAME)-$(VERSION)-$(WINZIP).zip" "LAS Recomp"; \
+	    else /c/Windows/System32/tar.exe -a -cf "$(DIST_NAME)-$(VERSION)-$(WINZIP).zip" "LAS Recomp"; fi
+	@echo "build/dist/$(DIST_NAME)-$(VERSION)-$(WINZIP).zip"
 
 # The randomizer's command-line tool (tools/lasrando.c): the game's own seed code (runtime/rando/) on the command line,
 # for converting older seed folders to seed.json, checks and tests. Plain C, no game files.
@@ -464,7 +532,7 @@ $(LASGEN): $(wildcard runtime/gen/*.cpp runtime/gen/*.hpp runtime/gen/*.h runtim
 	@mkdir -p $(dir $@)
 	$(HOSTCXX) -std=c++17 -O2 $(filter %.cpp,$^) -o $@
 
-# Linux: build/dist/LAS Recomp-<version>-linux-<arch>.AppImage, built in Ubuntu 22.04 containers (podman) with SDL3, LGPL
+# Linux: build/dist/ReAwakening-<version>-linux-<arch>.AppImage, built in Ubuntu 22.04 containers (podman) with SDL3, LGPL
 # FFmpeg and shaderc inside; the Vulkan loader and GPU drivers are the system's.
 # `make appimage` (ARCH: this machine's, or aarch64 cross-compiled), `make appimages` both. See docs/linux.md.
 appimage:

@@ -34,7 +34,7 @@ static id<MTLRenderCommandEncoder> enc;
 // (texture pool lookups, state hashing, uniform copies: 4-9 ms an image in the field, the game held back to 20-30 fps).
 // Copies between textures are recorded as blocks that encode them again. Calls on `enc` go through the E_* wrappers.
 // LARECOMP_INTERP_TAPE=0: replays translate the lists again (the old path).
-enum { TP_PASS, TP_END, TP_PIPE, TP_DSS, TP_STREF, TP_STREF2, TP_BLENDC, TP_CULL, TP_WIND, TP_FILL, TP_BIAS,
+enum { TP_PASS, TP_END, TP_PIPE, TP_DSS, TP_STREF, TP_STREF2, TP_BLENDC, TP_CULL, TP_WIND, TP_FILL, TP_CLIP, TP_BIAS,
        TP_VIEWPORT, TP_SCISSOR, TP_BUF, TP_BYTES, TP_TEX, TP_SMP, TP_DRAW, TP_DRAWI, TP_BLOCK };
 typedef struct {
     uint8_t op, stage; uint16_t idx;
@@ -136,6 +136,7 @@ static void E_blendc(const float *c) {
 static void E_cull(MTLCullMode m) { [enc setCullMode:m]; if (tp_on()) tp_push(TP_CULL)->a = m; }
 static void E_wind(MTLWinding w) { [enc setFrontFacingWinding:w]; if (tp_on()) tp_push(TP_WIND)->a = w; }
 static void E_fill(MTLTriangleFillMode m) { [enc setTriangleFillMode:m]; if (tp_on()) tp_push(TP_FILL)->a = m; }
+static void E_clip(MTLDepthClipMode m) { [enc setDepthClipMode:m]; if (tp_on()) tp_push(TP_CLIP)->a = m; }
 static void E_bias(float bias, float slope, float clamp) {
     [enc setDepthBias:bias slopeScale:slope clamp:clamp];
     if (tp_on()) { TapeOp *o = tp_push(TP_BIAS); o->f[0] = bias, o->f[1] = slope, o->f[2] = clamp; }
@@ -3289,12 +3290,20 @@ static uint64_t pipeline_state_hash(Prog *pr) {
 }
 
 // The draw's state as a variant record (shader_prep.h): what its program and pipeline depend on, in NVN terms
+// A draw into the game's shadow map: depth clamped, not clipped at the light's near plane (output_scale_shadow_clamp)
+static bool shadow_clamp(void) {
+    NvnTexture *d = st.rt.depth;
+    return d && output_scale_is_shadow_map(d->target, d->samples, d->width, d->height, d->format, (d->flags & 8) != 0) &&
+           output_scale_shadow_clamp();
+}
+
 static void rec_from_state(ShaderRec *r, bool flip_x, uint32_t mode) {
     memset(r, 0, sizeof *r);
     r->kind = 'G';
     r->vs = shader_stage_hash(&st.program->stages[0]);
     r->fs = shader_stage_hash(&st.program->stages[1]);
-    r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0) | (flip_x ? SR_FLIP_X : 0);
+    r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0) | (flip_x ? SR_FLIP_X : 0) |
+               (shadow_clamp() ? SR_DEPTH_CLAMP : 0);
     r->nattrib = (uint8_t)(st.nattrib < 16 ? st.nattrib : 16);
     memcpy(r->attrib, st.attrib, sizeof r->attrib[0] * r->nattrib);
     r->nstream = (uint8_t)(st.nstream < 16 ? st.nstream : 16);
@@ -3799,6 +3808,7 @@ static NvnTexture *sc_shmap;  // the game's shadow map this frame and the light'
 static float sc_lvp[16], sc_lzn, sc_lzf;  // (its shadow pass: vertex constant slot 1, 1024 bytes, as the scene's camera)
 static bool sc_ldm1;
 static uint64_t sc_lframe = ~0ull;
+static float sc_green;  // this draw: a bonked winter tree's green (0..1: weather_tree_green)
 static int sc_tree;  // this draw: a tree shaken bare, its slot 1..6 (stencil bits 1-3), 7 a face tree (Crazy
                      // Tracy's, the Tabahl Wasteland: no wall for the alcoves' test), 0: none
 static int sc_mark;  // this draw: 0 as the game has it, 1 the level's model (stencil bit 7 clear), 2 anything else (set),
@@ -4063,7 +4073,7 @@ static void snow_cover_encode(void) {
 // Before each draw: while there is snow, the scene's opaque draws (depth pre-pass and colour pass) write stencil bit 7
 // (sc_mark); the cover goes on right before the colour pass's first blended draw (or the next pass, if none)
 static void snow_cover_check(CmdRec *r, bool indexed, Prog *pr) {
-    sc_mark = sc_tree = 0;
+    sc_mark = sc_tree = 0, sc_green = 0;
     uint64_t frame = renderer_exec_frame();
     if (sc_done == frame || !st.rt.depth) return;
     NvnTexture *sd = st.rt.depth;  // (the shadow pass: its light, for the cover's shadows - first draw of the frame)
@@ -4084,7 +4094,8 @@ static void snow_cover_check(CmdRec *r, bool indexed, Prog *pr) {
         snow_cover_encode();
         return;
     }
-    if (!weather_snow_on()) return;
+    bool cover = weather_snow_on();  // (no snow on the ground in Winter: only the trees, for a bonk - no marks)
+    if (!cover && !weather_trees_on()) return;
     uint64_t s4 = st.ubuf[0][4].addr ? st.ubuf[0][4].size : 0, inst = indexed ? r->x[6] : r->x[4];
     bool level = (s4 == 912 || s4 == 928) && inst <= 1 && st.ubuf[0][1].addr && st.ubuf[0][1].size == 1024;
     if (level && st.rt.ncolor) {  // (the water is part of the level's model: told by its maps, recolour_water.c -
@@ -4155,20 +4166,21 @@ static void snow_cover_check(CmdRec *r, bool indexed, Prog *pr) {
         // grass (a level draw), and only in the colour pass (the pre-pass has no maps)
         if (st.rt.ncolor && !level) {
             enum { FC = 1024 };
-            static struct { uint64_t key; bool fol, tree, rock, face; } fc[FC];
+            static struct { uint64_t key; bool fol, tree, rock, face, bonk; } fc[FC];
             uint64_t key = ((uint64_t)(uintptr_t)pr * 0x9E3779B97F4A7C15ull ^ st.vbuf[0].addr) | 1;
             uint32_t k = (uint32_t)(key ^ key >> 29) & (FC - 1);
             if (fc[k].key != key) {
                 extern int renderer_texpatch_of(NvnTexture *t);
-                bool fol = false, tree = false, rock = false, face = false;
+                bool fol = false, tree = false, rock = false, face = false, bonk = false;
                 for (int i = 0; i < pr->fi->ntex; i++) {
                     NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
                     int c = t ? recolour_class_of(renderer_texpatch_of(t)) : 0;
                     fol |= c == 18 || c == 23 || c == 24;  // (S_BUSH, S_LIME, S_LAWN)
-                    tree |= c == 16 || c == 17 || c == 22;  // (S_TREE, S_PALM, S_MYST: canopies)
+                    tree |= c == 16 || c == 17 || c == 22 || c == 28;  // (S_TREE, S_PALM, S_MYST, S_OBJTREE: canopies)
+                    bonk |= c == 28;  // (S_OBJTREE: the trees Link can bonk - only they shake, weather.c)
                     rock |= c == 27, face |= c == 26;  // (S_ROCK, S_FACE)
                 }
-                fc[k].key = key, fc[k].fol = fol, fc[k].tree = tree, fc[k].rock = rock, fc[k].face = face;
+                fc[k].key = key, fc[k].fol = fol, fc[k].tree = tree, fc[k].rock = rock, fc[k].face = face, fc[k].bonk = bonk;
             }
             // (and the scenery actors the rule above gives full snow unless they are trees: the village's big flower
             // plants and props carry no maps the recolours know - a dusting suits them better than a white blanket.
@@ -4181,10 +4193,11 @@ static void snow_cover_check(CmdRec *r, bool indexed, Prog *pr) {
                 // bonk that shakes its snow off, weather.c; a shaken one's slot goes to stencil bits 1-3)
                 const float *m = (const float *)(uintptr_t)st.ubuf[0][3].addr;
                 float pos[3] = {m[3], m[7], m[11]};
-                sc_tree = weather_snow_tree(pos);
+                if (fc[k].bonk) sc_tree = weather_snow_tree(pos), sc_green = weather_tree_green(pos);
             }
         }
     }
+    if (!cover) sc_mark = sc_tree = 0;
     if (!scene || !level || blended || !st.ds[0]) return;
     sc_color = st.rt.color[0], sc_depth = st.rt.depth, sc_frame = frame;
     memcpy(sc_vp, (const float *)(uintptr_t)st.ubuf[0][1].addr, sizeof sc_vp);
@@ -4510,6 +4523,7 @@ static void draw_one(CmdRec *r, bool indexed) {
     bool ccw = st.poly[1] == 1;
     E_wind((ccw != vkey.flip_y) ? MTLWindingCounterClockwise : MTLWindingClockwise);
     E_fill(st.poly[2] == 1 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill);
+    E_clip(shadow_clamp() ? MTLDepthClipModeClamp : MTLDepthClipModeClip);
     {   // polygon offset (decals on floors: without it they z-fight). Enables: bit 2 = fill (NVN PolygonOffsetEnable)
         static float last[3] = {0, 0, 0};
         float f[3] = {0, 0, 0};
@@ -4799,6 +4813,7 @@ static void draw_one(CmdRec *r, bool indexed) {
     if (pr->fi->uses_tint) {  // per-draw highlight tint (golden unchecked pots, runtime/hle/pot_glow.c)
         float tint[RECOLOUR_TINT_FLOATS] = {0};
         recolour_tint_draw(draw_recolour, tint);  // (Cosmetics; the highlights below win)
+        if (sc_green > 0) recolour_tint_toward_none(tint, sc_green);  // (a bonked winter tree: weather.c)
         {   // LARECOMP_RECOLOUR_FLASH=<text> (test, Metal): draws sampling a recognised texture whose name has <text>
             // (LARECOMP_RECOLOUR_NAMES=1: any overworld map) turn magenta - which objects a texture is on
             static const char *fl;
@@ -4868,6 +4883,7 @@ static void draw_one(CmdRec *r, bool indexed) {
         extern void pot_gold_tint(float tint[8]);
         if (run_gold[ri]) pot_gold_tint(tint);
         else recolour_tint_draw(draw_recolour, tint);
+        if (!run_gold[ri] && sc_green > 0) recolour_tint_toward_none(tint, sc_green);
         E_bytes(1, tint, sizeof tint, 19);
     }
     // draw
@@ -5221,10 +5237,20 @@ static const char *wx_src =
     // Premultiplied: rgb added, the picture times 1 - a
     "struct SK { float4 at; float4 tm; float4 pts[40]; };\n"
     "struct KO { float4 pos [[position]]; float2 uv; float a; float3 g; };\n"
+    // (the scene's height at the target and at four points 1.2 around it, the lower middle one of those found: the
+    // target's own point alone is Link's top when he stands there - the mark was drawn on him then, not on the
+    // ground round him, #930)
     "static float3 sk_ground(constant WF &w, depth2d<float> dt, constant SK &k) {\n"
-    "  float3 s;\n"
-    "  if (wx_surface(w, dt, k.at.xyz, s) && abs(s.y - k.at.y) < 3.0) return float3(k.at.x, s.y, k.at.z);\n"
-    "  return k.at.xyz;\n"
+    "  float ys[5]; int n = 0;\n"
+    "  for (int i = 0; i < 5; i++) {\n"
+    "    float a = float(i) * 1.5708 + 0.7854, r = i == 4 ? 0.0 : 1.2;\n"
+    "    float3 s, p = k.at.xyz + float3(cos(a) * r, 0.0, sin(a) * r);\n"
+    "    if (!wx_surface(w, dt, p, s) || abs(s.y - k.at.y) >= 3.0) continue;\n"
+    "    int j = n++;\n"
+    "    for (; j > 0 && ys[j - 1] > s.y; j--) ys[j] = ys[j - 1];\n"
+    "    ys[j] = s.y;\n"
+    "  }\n"
+    "  return n > 0 ? float3(k.at.x, ys[(n - 1) / 2], k.at.z) : k.at.xyz;\n"
     "}\n"
     // the mark on the ground: a square around the target, each pixel the scene's own point there (by its depth)
     "vertex KO wx_mark_vs(uint vid [[vertex_id]], constant WF &w [[buffer(0)]], depth2d<float> dt [[texture(0)]],\n"
@@ -6381,6 +6407,7 @@ bool renderer_interp_tape_replay(void) {
             case TP_CULL: [e setCullMode:(MTLCullMode)o->a]; break;
             case TP_WIND: [e setFrontFacingWinding:(MTLWinding)o->a]; break;
             case TP_FILL: [e setTriangleFillMode:(MTLTriangleFillMode)o->a]; break;
+            case TP_CLIP: [e setDepthClipMode:(MTLDepthClipMode)o->a]; break;
             case TP_BIAS: [e setDepthBias:o->f[0] slopeScale:o->f[1] clamp:o->f[2]]; break;
             case TP_VIEWPORT: [e setViewport:(MTLViewport){o->f[0], o->f[1], o->f[2], o->f[3], o->f[4], o->f[5]}]; break;
             case TP_SCISSOR: [e setScissorRect:(MTLScissorRect){(NSUInteger)o->a, (NSUInteger)o->b, (NSUInteger)o->c, (NSUInteger)o->d}]; break;

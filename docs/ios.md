@@ -6,16 +6,16 @@
 
 - iOS or iPadOS 16.4 or newer.
 - iPhone 15 Pro or newer, iPad Pro (2021) or newer, iPad Air (2022) or newer, or iPad mini (2024) or newer.
-- A Mac, Windows or Linux computer with LAS Recomp set up and your extracted game files.
+- A Mac, Windows or Linux computer with ReAwakening set up and your extracted game files.
 
 A device whose graphics chip lacks the game's texture formats stops at start with "This iPhone or iPad can't run
-LAS Recomp: its graphics chip has no support for the game's texture formats (BC)."
+ReAwakening: its graphics chip has no support for the game's texture formats (BC)."
 
 ### Making the app
 
-1. On your computer, download `LAS Recomp-<version>-iOS.laskit` from the same release as your LAS Recomp.
+1. On your computer, download `ReAwakening-<version>-iOS.laskit` from the same release as your ReAwakening.
 2. On the start screen, open Settings > System > Recomp for iOS..., choose the kit, then Export iOS app.
-3. The app is saved to your Downloads folder as `LAS Recomp-<version>-iOS.ipa`.
+3. The app is saved to your Downloads folder as `ReAwakening-<version>-iOS.ipa`.
 
 The .ipa holds the game code built from your own files. Don't share it.
 
@@ -26,7 +26,7 @@ can't help with the tools themselves, since they're made by others.
 
 #### Increased Memory Limit
 
-LAS Recomp asks iOS for more memory than a normal app gets. iOS only grants it when the tool that signs the app also
+ReAwakening asks iOS for more memory than a normal app gets. iOS only grants it when the tool that signs the app also
 turns on Increased Memory Limit for the app's App ID. Not every tool does. Without it, iOS may close the game when it
 needs more memory.
 
@@ -43,11 +43,11 @@ in `lasrecomp.log` also shows `increased-memory-limit yes` or `NO`.
 
 **If your sideloader didn't add Increased Memory Limit:** you can add it to the app's App ID once with GetMoreRam.
 SideStore with a free Apple account is one known case ([SideStore#1616](https://github.com/SideStore/SideStore/issues/1616)).
-1. Install LAS Recomp with your sideloader as usual, so its App ID exists.
+1. Install ReAwakening with your sideloader as usual, so its App ID exists.
 2. Sideload [GetMoreRam](https://github.com/hugeBlack/GetMoreRam) and sign in with the same Apple ID that your
    sideloader uses.
-3. In GetMoreRam, go to App IDs, tap Refresh, tap LAS Recomp's App ID, then Add Increased Memory Limit.
-4. Install LAS Recomp again with your sideloader. It updates in place, so your saves stay.
+3. In GetMoreRam, go to App IDs, tap Refresh, tap ReAwakening's App ID, then Add Increased Memory Limit.
+4. Install ReAwakening again with your sideloader. It updates in place, so your saves stay.
 
 The limit stays on the App ID, so it survives the weekly refresh. If the start-screen warning comes back, repeat
 steps 3 and 4. GetMoreRam takes one of a free account's three app slots, so delete it afterwards.
@@ -55,17 +55,17 @@ steps 3 and 4. GetMoreRam takes one of a free account's three app slots, so dele
 ### Your game files
 
 Copy your game files folder (with `exefs` and `romfs` in it) to the device:
-- Mac: connect it with a cable, select it in Finder's sidebar, open the Files tab and drag the folder onto LAS Recomp.
-- Windows: the same in the Apple Devices app (or iTunes), under Files > LAS Recomp.
+- Mac: connect it with a cable, select it in Finder's sidebar, open the Files tab and drag the folder onto ReAwakening.
+- Windows: the same in the Apple Devices app (or iTunes), under Files > ReAwakening.
 - USB-C drive: put the folder on the drive and plug it in.
-- iCloud Drive: upload the folder, then in the Files app move it to On My iPhone (or On My iPad). LAS Recomp won't
+- iCloud Drive: upload the folder, then in the Files app move it to On My iPhone (or On My iPad). ReAwakening won't
   use game files that are still on iCloud Drive.
 
 Open the app and choose that folder when it asks. Use the same game version as on your computer.
 
 ### Where things are
 
-Saves, seeds, settings and `lasrecomp.log` are in the app's folder in Files (On My iPhone / On My iPad > LAS Recomp).
+Saves, seeds, settings and `lasrecomp.log` are in the app's folder in Files (On My iPhone / On My iPad > ReAwakening).
 You can move them to another folder or a drive in Settings > System > Data folder. For a bug report, attach
 `lasrecomp.log` from that folder.
 
@@ -110,21 +110,28 @@ What is still open or worth knowing. Fixed items are in git history.
   gives a foreground app ~2 GB with `increased-memory-limit`, ~1.4 GB without; a 6 GB one ~3 GB. The game asks
   `SetHeapSize` for `GetInfo(6)` minus 64 MB (3220 MB) and plays the same down to 1856 MB (1792 MB heap), with the
   same footprint at every size (2.39 GB median at 3220, 2048, 1920 and 1856). So a smaller heap only helps placing the
-  window. The footprint is the textures twice (the game's copies in guest memory and ours as `MTLTexture`, ~465 MB in
-  the overworld), render targets at the output size, shader caches and the game's own data. The biggest saving is
-  releasing the guest copy of each texture once it is on the GPU; then rendering at the screen's own size on small
-  devices.
+  window. The footprint is the textures twice (the game's copies in guest memory and ours as `MTLTexture`), render
+  targets at the output size, shader caches and the game's own data. Measured on macOS at 720p in the overworld
+  (Mabe, Goponga Swamp, Face Shrine area, Animal Village): 294-361 `MTLTexture`s, 172-193 MB. Of that, 40-60 MB are
+  the game's BC textures (190-260 of them) and 124 MB are render targets. Render targets are ~34 MB fixed (shadow map
+  etc.) plus ~203 MB x render scale^2 of 1080p: 124 MB at 720p, 237 MB at 1080p, 851 MB at 4K. An iPhone 13 mini at
+  1559x720 matches: 53 MB of BC, 149 MB of render targets. Leaving an area frees its textures; nothing builds up.
+  (The `tex` figure of the `[metal]` line includes the render targets.) The biggest saving is releasing the guest
+  copy of each texture once it is on the GPU; then a lower output resolution on small devices. Dynamic keeps the
+  render targets allocated at the Match display size (top of
+  [runtime/nvn/output_scale.c](../runtime/nvn/output_scale.c)), so only a fixed scale (.75x / .50x) lowers that
+  memory.
 - **Textures without BC, and the two copies of every texture, are one problem.** Metal has BC on every Apple9 GPU
   (A17 Pro, M3) and newer, on some Apple7 / Apple8 ones (`supportsBCTextureCompression` says which) and on none
   before. Which A14-A16 and M1 / M2 devices have it is not measured; nobody has confirmed an M1 iPad yet.
   - The game's textures (every BNTX, all mips): 16 824 BC textures, 3.66 GB. BC5 1.6 GB (4275, 3969 of them snorm
     normal maps), BC4 1.17 GB (7843 masks), BC1 0.8 GB (3946), BC3 82 MB, BC7 8.5 MB. No texture has an ASTC twin.
-    An overworld scene holds ~350 textures; the game loads per area and frees on leaving, and the CPU never writes a
-    BC texture after loading it (only texpatch does, re-encoding to BC before upload).
+    An overworld scene holds ~350 textures, 190-260 of them BC; the game loads per area and frees on leaving, and the
+    CPU never writes a BC texture after loading it (only texpatch does, re-encoding to BC before upload).
   - Branch `ios-bc-decode` (not merged) decodes BC to RGBA8 at upload (`runtime/nvn/bcdec.c`, within 1 of the Apple
-    GPU's decoder). Correct, but RGBA8 is ~6x the game's mix: the `MTLTexture` half goes from ~465 MB to ~2.8 GB on a
-    phone with ~2 GB for the app. The Android port's BC4 -> R8 and BC5 -> RG8 snorm are 2-4x smaller and worth
-    taking regardless.
+    GPU's decoder). Correct; RGBA8 is ~6x the game's mix, which takes the overworld's 40-60 MB of BC to 220-340 MB.
+    With the Android port's BC4 -> R8 and BC5 -> RG8 snorm it is 115-190 MB (iPhone 13 mini: 53 MB -> 162 MB), which
+    fits. The render targets don't change, and the guest copy stays the large second copy.
   - Measured alternatives: BC1 -> ASTC 4x4 by bit rearrangement, exact to +-1, for 97% of BC1 textures (2x size);
     BC4 8-step blocks likewise (42% of BC4 textures); astcenc 4x4 -medium: BC1 69.7 dB, BC3 71 dB, BC4 69.6 dB,
     BC5 59 dB / max 8 (normals are the weak point), 70 Mtexel/s per M-series core; BC5 snorm has no ASTC LDR form

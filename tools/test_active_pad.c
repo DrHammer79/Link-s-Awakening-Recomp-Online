@@ -11,6 +11,7 @@ static uint64_t input_buttons_now(void);
 static void input_assign_begin(int player);
 static int input_assign_waiting(void);
 static bool input_assign_event(const SDL_Event *e);
+static void input_cursor_event(const SDL_Event *e);
 #include "../runtime/hle.h"
 #include "../runtime/ipc.h"
 #undef HLE_FUNC

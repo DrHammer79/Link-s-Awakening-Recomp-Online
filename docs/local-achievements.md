@@ -1,0 +1,108 @@
+# Local achievements (development)
+
+This branch adds 75 local achievements for vanilla Link's Awakening.
+The five-shell unlock and the eight activity rules have been smoke-tested in gameplay on macOS/Metal. No account or network service is involved.
+
+## Behavior
+
+The renderer polls `GA(LIVE_SAVE)` ten times per second, evaluates the catalog, and queues newly earned
+achievements. It does not wait for the game to save. Unlocks are written to `achievements-las-v1.log` in the
+data folder, separate from Nintendo saves. They apply to this game's local installation across its save slots.
+A history read failure disables tracking for the session rather than replacing unreadable progress. Failed
+writes are logged and remain eligible for another attempt; no popup is shown until the write succeeds.
+
+Achievements count for the whole app: all save slots share one history. The first save opened with no history
+is imported once, silently: everything it already meets is unlocked, and an `IMPORTED` line marks the history.
+Other saves are never imported. The reset corner of the Achievements page (with a confirmation) clears the
+history; the next save loaded after that is imported again (not the one already open).
+
+After the import, opening a save establishes a baseline: existing items do not unlock achievements. A save's UUID identifies a
+new playthrough; full save reads are matched to the live UUID, body CRC and achievement progress to recognize
+reloads of the same playthrough. Tracking also rebases when leaving gameplay or rebooting. Already satisfied
+baseline rules stay suppressed for that session, even if an item disappears and is reacquired. Earned IDs
+persist across restarts and cannot award twice. Loading a new game allows previously unearned rules again.
+
+Popups are off by default (vanilla). Players turn them on with **Achievement Notifications** in Settings > Interface > Notifications,
+or on the first-start question that follows the aspect ratio pick. With popups off, unlocks are still recorded and
+listed in the menu. A popup lasts about four seconds in the menu's theme colors: the badge circle fades in,
+widens into a banner, holds for reading, then narrows and fades. Whole letters disappear from right to left as
+the inner edge reaches them. Popups queue and wait while the ReAwakening menu or keyboard is open.
+
+Nothing is awarded while the ReAwakening menu is open, since it holds the save editor. Tracking takes a new baseline
+when the menu closes, so save-editor changes do not unlock anything. The Cheats page refills health, ammo and
+rupees. Rupee Hoarder is the only rule on rupees: the tracker doesn't see rupees while Infinite rupees is on.
+The menu and popup share original badges for each achievement category. Locked badges use muted colors,
+and a lock badge keeps the hidden story achievement a surprise.
+
+## Implemented rules
+
+Stable IDs from LA-001 to LA-093 are in `runtime/achievement_rules.inc`. IDs that were removed are not reused:
+
+- Heart Pieces: 1, 16 and all 32.
+- Maximum hearts: 10 and 20.
+- Seashells: 1, 20, 40 and all 50.
+- Each figurine and all 10; each instrument and all 8; each song and all 3.
+- Eleven equipment acquisitions/upgrades.
+- Four trading-item acquisitions (current item, not proof of completing a particular quest event).
+- Three capacity upgrades and owning 1, 2 and 3 bottles.
+- Thirteen from the RetroAchievements set (LA-081 to LA-093): the Shield from Tarin, the Sleepy Toadstool, the
+  first Magic Powder, the Tail Key, all 5 dungeon keys, buying Bombs, Secret Medicine, the Shovel and the Bow,
+  reviving the Flying Rooster, the Southern Face Shrine mural, 9999 Rupees, and every Map, Compass and Stone Beak.
+
+Many titles come from the RetroAchievements set for Link's Awakening DX by Spaghety, SporyTike and others
+(https://retroachievements.org/game/5371). Achievements that match one of theirs use its title. The game's
+flags behind them come from `GlobalFlags.gsheet` and were checked against the event flows that set them. The
+Sleepy Toadstool is gone once traded, so that rule also accepts the first Magic Powder flag. Secret Medicine
+counts while held. Dungeon room visits are not in the save, so the per-dungeon map achievements need the live
+tracker and come later.
+
+Open **Achievements** from the ReAwakening menu to see the total unlocked. Tabs at the top (Story, Collection, Challenge,
+Misc; L / R or Q / E switch them) pick the category. Each rule's category follows its badge in its row. Each
+achievement is a card the controller cursor can move through.
+When a vanilla save is loaded, collection goals show current progress in that save. The final story achievement
+stays hidden until earned. Randomizer sessions
+are excluded because collection totals and acquisition semantics can differ. This is not a competitive or anti-cheat system.
+
+The eight activity and story rules reward meeting the Color Dungeon guards, claiming the Fairy Queen's reward,
+landing a small or big fish, earning the 150 cm fishing reward, winning the Yoshi Doll, clearing Dampé's first
+Chamber Dungeon challenge, earning the one-minute Rapids Ride reward, and awakening the Wind Fish.
+
+Activity flags come from the vanilla game’s event table. The Trendy Game rule uses Yoshi Doll acquisition
+as evidence of winning that specific prize. The story rule uses the Wind Fish event’s completion flag,
+which marks the post-boss sequence. Deathless, speedrun and no-damage challenges are outside this set.
+
+Inventory fields follow `docs/save-format.md`. Some are code-mapped but not gameplay-validated. Figurine
+ownership versus placement/lifetime collection, transient trading items, load timing and simultaneous
+acquisitions require targeted in-game checks. Polling may miss an item acquired and consumed between samples.
+Guest-state reads follow existing overlays' render-thread convention and are not a transactional game snapshot.
+
+## Validation
+
+The macOS host executable builds successfully with `IOSEXPORT=0` and reports its version on launch.
+The tracker sanitizer tests pass. On Apple M1/macOS with game v1.0.0, isolated gameplay tests confirmed:
+
+- Loading a completed save enters gameplay without awarding its existing accomplishments.
+- Calling the game’s own AddItem function for a fifth seashell produces LA-018 before the subsequent autosave.
+- Captured frames show the circle, expanded banner and whole-letter removal during contraction.
+- Restarting and repeating that grant does not award the achievement again. Its journal has one entry.
+- A scripted Yoshi Doll grant and seven live event-flag changes produce exactly the eight expected activity unlocks.
+
+These gameplay smoke tests use scripted item grants and flag changes. Natural activity playthroughs and
+full gameplay coverage of the catalog are still pending. Vulkan, individual figurine semantics, remaining acquisition paths and same-session reload
+edge cases still need gameplay coverage.
+
+`python3 tools/test_achievements.py` builds the production tracker with AddressSanitizer and UBSan and checks
+all 80 rules, multi-milestone unlocks, deduplication, reload baselines, UUID changes, ignored high bits, bottles,
+persistence, partial journal writes and I/O failures. No game files or real saves are used.
+
+Build with `make -j6 IOSEXPORT=0` to omit the unrelated iOS export dependency. The source-only host build still
+requires the player's game files to play. Test both rendering backends before distributing a release.
+
+For gameplay tests, use isolated `LARECOMP_SAVE_DIR` and `LARECOMP_SETTINGS` paths and set
+`LARECOMP_ACHIEVEMENTS_FILE` to an isolated history file. Mute with `LARECOMP_NO_AUDIO=1` and
+`LARECOMP_NO_MOVIE_AUDIO=1`. Do not use the real progress file for synthetic grant tests.
+
+Validate a completed-save load (no popups), a fresh-file pickup, one acquisition crossing multiple thresholds,
+a same-slot reload, a different-slot load, menu pause/resume, resizing, and restart persistence. Existing
+`LARECOMP_GIVE_ITEM`, `LARECOMP_POKE_SAVE` and screenshot hooks can help with isolated test cases; they do not
+replace confirming natural acquisition events.

@@ -185,7 +185,7 @@ struct GenOpts {
     // made before it hold 0 = the maze, as they were
     bool fast_egg = true;
     bool no_start_mambo = false;  // Manbo's Mambo not given at the start (before the split: with the Ocarina)
-    bool weather_cycle = false;  // weather-cycle: the overworld's weather changes on its own (runtime/nvn/weather_cycle.c)
+    bool weather_cycle = false;  // weather-cycle: the seasons go round and the overworld's weather changes on its own (runtime/nvn/weather_cycle.c)
     bool mix_dungeons = false;  // mix-dungeon-entrances: dungeon doors shuffled with the houses' (entrance_logic.py)
 };
 static GenOpts g_opts;
@@ -321,7 +321,7 @@ static std::string seed_id_decode(const char *text, GenOpts &o) {
     x.n = 0;
     int ver = (int)x.get(4);
     if (bits == SEED_ID_BITS ? ver != SEED_ID_VERSION : bits == SEED_ID_BITS_V4 ? ver != 4 : ver != 2 && ver != 3)
-        return LN("This ID is from another LAS Recomp version.");
+        return LN("This ID is from another ReAwakening version.");
     GenOpts t = o;
     t.rng = x.get(36);
     t.logic = (int)x.get(3); t.dungeon_items = (int)x.get(2); t.keysanity = (int)x.get(2); t.traps = (int)x.get(3);
@@ -940,7 +940,7 @@ static void rows_companions(void) {
 
 static void rows_fun(void) {
     opt_toggle("Weather Cycle", &g_opts.weather_cycle, false,
-               "Adds a weather cycle, including storm and blizzard hazards.");
+               "Adds a season and weather cycle, including storm and blizzard hazards.");
     opt_toggle("Randomize music", &g_opts.randomize_music, false, "Shuffles the game's music.");
     opt_toggle("Randomize Cosmetics", &g_opts.random_cosmetics, false, "Randomizes cosmetics to the seed.");
     opt_toggle("Randomized Game Environments", &g_opts.environments, false,
@@ -1645,7 +1645,7 @@ extern "C" void rando_tab_draw(float scale) {
         static std::string id_msg;
         if (!g_opts.rng) g_opts.rng = new_rng();
         if (!opt_text_editing("Seed ID")) seed_id_encode(g_opts, idbuf, sizeof idbuf);
-        std::string d = L("Enter a shared seed ID to load its options. The same ID on the same LAS Recomp version always "
+        std::string d = L("Enter a shared seed ID to load its options. The same ID on the same ReAwakening version always "
                           "makes the same seed.");
         if (!id_msg.empty()) d += std::string("\n\n") + L(id_msg.c_str());
         if (opt_text("Seed ID", idbuf, sizeof idbuf, "", d.c_str())) {

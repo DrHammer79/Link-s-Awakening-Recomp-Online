@@ -1,4 +1,6 @@
-# LAS Recomp
+<h1><img src="docs/title.svg" alt="ReAwakening" height="96"></h1>
+
+*Formerly LAS Recomp.*
 
 > [!TIP]
 > **LA-Online with local co-op.** This is [LA-Online](https://github.com/LegendarySavageGamer/Link-s-Awakening-Recomp-Online)
@@ -15,7 +17,7 @@
 > in the controversy in relation to this project. You may simply ignore this project and its code.
 > As with anything on the internet, you run the code at your own discretion.
 
-**LAS Recomp** is a static recompilation of *The Legend of Zelda: Link's Awakening* (Nintendo Switch, 2019) into a
+**ReAwakening** is a static recompilation of *The Legend of Zelda: Link's Awakening* (Nintendo Switch, 2019) into a
 native Windows, macOS, Linux, Android and iOS application.
 
 > [!NOTE]
@@ -169,13 +171,13 @@ These are the minimums during the beta and may change as development continues.
 ![Mabe Village in a 21:9 window: the unlocked aspect ratio shows more of the island](docs/ultrawide.jpg)
 
 > [!NOTE]
-> **No game files are included.** LAS Recomp needs your own legally obtained copy of the extracted game files of
+> **No game files are included.** ReAwakening needs your own legally obtained copy of the extracted game files of
 > *Link's Awakening* **v1.0.0, v1.0.1 or v1.1.0**. When setting up, choose a folder that contains the `exefs`
 > and `romfs` folders, or their contents. Instructions on how to obtain these files will **NOT** be provided.
 > On first launch the app sets up what it needs, including the actual recompilation locally. No game files, assets or fonts are included.
 > The screenshot shows the start screen after setup; no Nintendo artwork is included until provided by the user.
 
-![The start screen: choose vanilla or a randomizer seed, set up your game files, settings](docs/start_screen.jpg)
+![The start screen: play, pick a randomizer seed, settings](docs/start_screen.jpg)
 
 ## Project Discord
 https://discord.gg/DhrgdYqdcY
@@ -196,7 +198,7 @@ Known issues and their status are on the [GitHub issues page](https://github.com
 
 ## Launchers
 
-LAS Recomp can be started from game launchers. `lasrecomp --help` lists the options: start the game directly, choose
+ReAwakening can be started from game launchers. `lasrecomp --help` lists the options: start the game directly, choose
 the data folder, set up the game files without a window, change settings for one run. The Windows and Linux releases
 include a profile for RecompLauncher. Details are in [docs/debug-hooks.md](docs/debug-hooks.md#command-line).
 
@@ -204,27 +206,27 @@ include a profile for RecompLauncher. Details are in [docs/debug-hooks.md](docs/
 
 The iOS app is made on your computer from your own game files, then sideloaded.
 
-1. Set up LAS Recomp on a Mac, Windows or Linux computer as usual.
-2. From the same release, download `LAS Recomp-<version>-iOS.laskit`.
+1. Set up ReAwakening on a Mac, Windows or Linux computer as usual.
+2. From the same release, download `ReAwakening-<version>-iOS.laskit`.
 3. On the start screen, open Settings > System > Recomp for iOS..., choose the kit, then Export iOS app.
-   The app is saved to your Downloads folder as `LAS Recomp-<version>-iOS.ipa`.
+   The app is saved to your Downloads folder as `ReAwakening-<version>-iOS.ipa`.
 4. Install the .ipa with a sideloading tool such as SideStore, AltStore or Sideloadly. A free Apple account works,
-   but the app then has to be refreshed every 7 days. LAS Recomp only makes the .ipa. Installing it is up to you,
+   but the app then has to be refreshed every 7 days. ReAwakening only makes the .ipa. Installing it is up to you,
    and we can't help with these tools since they're made by others. The extra steps come from Apple's limits on
-   installing apps, not from LAS Recomp.
+   installing apps, not from ReAwakening.
 5. Copy your game files folder (with `exefs` and `romfs` in it) to the phone or iPad:
    - Mac: connect it with a cable, select it in Finder's sidebar, open the Files tab and drag the folder onto
-     LAS Recomp.
-   - Windows: the same in the Apple Devices app (or iTunes), under Files > LAS Recomp.
+     ReAwakening.
+   - Windows: the same in the Apple Devices app (or iTunes), under Files > ReAwakening.
    - USB-C drive: put the folder on the drive and plug it in (iPhone 15 or newer, USB-C iPads).
-   - iCloud Drive: upload the folder, then in the Files app move it to On My iPhone (or On My iPad). LAS Recomp
+   - iCloud Drive: upload the folder, then in the Files app move it to On My iPhone (or On My iPad). ReAwakening
      won't use game files that are still on iCloud Drive.
 6. Open the app and choose that folder when it asks for your game files. Use the same game version as the files
    on your computer.
 
 ### Increased Memory Limit
 
-LAS Recomp asks iOS for more memory than a normal app gets. iOS only grants it when the tool that signs the app also
+ReAwakening asks iOS for more memory than a normal app gets. iOS only grants it when the tool that signs the app also
 turns on Increased Memory Limit for the app's App ID. Not every tool does. Without it, iOS may close the game when it
 needs more memory, and the start screen says "Installed without the increased memory limit".
 
@@ -252,8 +254,8 @@ GetMoreRam. More on the iOS app is there too.
 - Sharper shadows, ambient occlusion and Frame Generation, each optional.
 - Shaders are prepared ahead of time, so new areas don't stutter.
 - In-game menu: F1, or Home or Minus + Plus on a controller.
-- Keyboard, controller and touch controls, with every button remappable and a touch layout editor. Button prompts
-  match your controller (Xbox, PlayStation or Nintendo).
+- Keyboard, controller and touch controls, with every button remappable (mouse buttons too) and a touch layout
+  editor. Button prompts match your controller (Xbox, PlayStation or Nintendo).
 - Controller rumble, and the light bar on PlayStation controllers shows Link's health.
 - Stereo or 5.1 surround sound.
 - Play in English, Japanese, Spanish, French, German, Italian, Dutch, Russian, Korean or Chinese (Simplified or
@@ -263,6 +265,8 @@ GetMoreRam. More on the iOS app is there too.
 - Cosmetics: colours for Link, the grass, water, walls and more, weather (looks only), and Game Boy style filters.
 - Optional run timer, with LiveSplit support.
 - Local co-op for 2 to 8 players, one controller each (game versions 1.0.1 and 1.1.0), after the [Link's Awakening Multiplayer](https://gamesdb.launchbox-app.com/games/details/422143-the-legend-of-zelda-links-awakening-multiplayer) mod by Estuko and Geek Joystick: separate hearts with knock-outs and revives, enemies that go after the nearest player, and a colour for each player. Set it up in the Controls tab.
+- Discord Rich Presence: shows "Playing ReAwakening" on your Discord profile. On by default; turn it off in
+  Settings > Interface > Enable Discord Rich Presence. It only talks to the Discord app on your computer.
 
 ## Building from source
 
@@ -286,8 +290,8 @@ Requirements: Apple Silicon, Xcode command line tools (clang), [Homebrew](https:
 1. Build: `make -j10` -> `build/lasrecomp`. With your files in `extracted/`: `make gen`, then `make -j10` again.
 2. Run: `./build/lasrecomp extracted` (start screen) or `./build/lasrecomp extracted --play` (straight into the game).
 3. Package: `make deps` (once: SDL3 and FFmpeg from pinned sources, built for macOS 15) and `tools/fetch_zig.sh`,
-   then `make app` -> `build/LAS Recomp.app` (macOS 15+, Apple Silicon) and `make dmg` ->
-   `build/dist/LAS Recomp-<version>-macOS.dmg`.
+   then `make app` -> `build/ReAwakening.app` (macOS 15+, Apple Silicon) and `make dmg` ->
+   `build/dist/ReAwakening-<version>-macOS.dmg`.
 
 ### Windows
 
@@ -302,7 +306,7 @@ that page.
    `make -j` -> `build/lasrecomp.exe`. With your files in `extracted/`: `make gen`, then `make -j` again.
 3. Run: `./build/lasrecomp.exe extracted`, from a shell with `C:\msys64\ucrt64\bin` on PATH (for the DLLs).
 4. Package: `make deps-windows` (once: LGPL FFmpeg) and `tools/fetch_zig.sh`, then `make dist` ->
-   `build/dist/LAS Recomp-<version>-windows-x64.zip`.
+   `build/dist/ReAwakening-<version>-windows-x64.zip`.
 
 ### Linux
 
@@ -313,7 +317,7 @@ shaderc and Vulkan Memory Allocator from your distribution. Packages, cross buil
 1. Build: `make -j` -> `build/lasrecomp`. With your files in `extracted/`: `make gen`, then `make -j` again.
 2. Run: `./build/lasrecomp extracted`.
 3. Package: `make appimage` (this machine's arch; `ARCH=aarch64` cross-compiles) or `make appimages` (both) ->
-   `build/dist/LAS Recomp-<version>-linux-<arch>.AppImage`, built in Ubuntu 22.04 containers (podman). `make smoketest`
+   `build/dist/ReAwakening-<version>-linux-<arch>.AppImage`, built in Ubuntu 22.04 containers (podman). `make smoketest`
    checks the x86-64 AppImage before a release.
 
 ### Android
@@ -330,7 +334,7 @@ Python 3 (the dependency script uses it). Details in [docs/android.md](docs/andr
 Players make the iOS app on a computer (see [iPhone and iPad](#iphone-and-ipad)). To build it from source on a Mac
 instead, with the game code inside, for your own devices: `make deps-ios` (once), your files in `extracted/`,
 `make gen PLATFORM=ios` (into `generated-dyn/`), then `make ipa TEAM_ID=<your team> PROFILE=<.mobileprovision>` ->
-`build/dist/LAS Recomp-<version>-iOS.ipa`. `make ios-kit` makes the release's iOS kit instead (no game code). More in
+`build/dist/ReAwakening-<version>-iOS.ipa`. `make ios-kit` makes the release's iOS kit instead (no game code). More in
 [docs/ios.md](docs/ios.md).
 
 ### Where files live
@@ -340,16 +344,26 @@ Game files, saves, seeds, settings and logs:
 - Windows: next to `lasrecomp.exe`, so keep the `LAS Recomp` folder somewhere writable (not Program Files).
 - Linux: `~/.local/share/lasrecomp/` (the tarball: its own folder; see [docs/linux.md](docs/linux.md))
 - Android: `Android/data/com.lasrecomp.android/files` in the phone's storage.
-- iPhone and iPad: the app's folder in Files (On My iPhone / On My iPad > LAS Recomp).
+- iPhone and iPad: the app's folder in Files (On My iPhone / On My iPad > ReAwakening).
 - A source checkout with `extracted/` in the folder the app starts from: that folder.
 - You can move it to another folder or drive in Settings > System > Data folder.
 - `--data-dir <dir>` (or `LARECOMP_DATA_ROOT=<dir>`) overrides all of these.
 - For a bug report, attach `lasrecomp.log` from that folder.
 
+### Crash reports
+
+Release and nightly builds can send a report when the game crashes, but only if you say yes. You're asked once at the
+first start, and you can change it any time in Settings > Interface > Crash reporting.
+
+A report holds your operating system version, CPU type, GPU and driver version, the stack trace, file paths (which
+may include your account name) and the game's log, `lasrecomp.log`, with your home folder written as `~`. Game files,
+saves and seeds are never sent. Reports go to the project's account on [Sentry](https://sentry.io). Builds you make
+yourself never send anything.
+
 ### Resuming game-code builds
 
 If the game-code build is cancelled or interrupted, **Resume game code** continues where it stopped. It also resumes
-by itself the next time LAS Recomp starts. **System > Clear build cache** removes the build's leftover files
+by itself the next time ReAwakening starts. **System > Clear build cache** removes the build's leftover files
 without touching the installed game, your game files or your saves.
 
 ## Credits
@@ -384,12 +398,17 @@ without touching the installed game, your game files or your saves.
 - **[@missionfloyd](https://github.com/missionfloyd)** - a much smaller game code build, without debug info (#487)
 - **[@wolfchimneyrock](https://github.com/wolfchimneyrock)** - full speed on ARM Mali graphics (#527), the CPU and GPU working in parallel on Mali (#529), and faster render passes on Mali (#528, #534), a cheaper FSR upscale (#532), the game on the big cores of ARM and Intel hybrid CPUs on Linux (#533), no more flickering grass and shadows on Mali (#546), the game starting on Snapdragon (Adreno) devices (#561), much faster shaders on Mali and Adreno (#562, #563, #579), faster graphics memory on Mali with Mesa (#564), GPU tuning tools for Vulkan (#565), no more memory leak on Arm's Mali driver (#607), smaller shader stacks that keep 4 GB Mali boards from running out of memory (#645), less shader scratch memory on PanVK (#646), and no more white triangles over the Field on PanVK before Mesa 26.1 (#633)
 - **[@bgevko](https://github.com/bgevko)** - an option to keep the area's music during Guardian Acorns and Pieces of Power (#642)
+- **[@kryptalivian](https://github.com/kryptalivian)** - local achievements, with a history log and in-game popups (#864)
 
 **Mobile ports** - special thanks to the people who brought the game to phones and tablets:
 - Android: **[@Nycolazs](https://github.com/Nycolazs)** ([LASRecomp-Android-Plus](https://github.com/Nycolazs/LASRecomp-Android-Plus))
   and **[@mamcjr](https://github.com/mamcjr)** ([LASRecompAndroid](https://github.com/mamcjr/LASRecompAndroid)), the
   Android ports our Android app is built from
 - iOS: **[@ky1vstar](https://github.com/ky1vstar)** - the game on iPhone and iPad (#238)
+
+**Achievement titles** - many achievement titles come from the
+[RetroAchievements set for Link's Awakening DX](https://retroachievements.org/game/5371) by Spaghety, SporyTike and
+others.
 
 Thanks also to everyone who reports issues and tests builds. Your logs and screenshots find most of the bugs.
 
@@ -418,6 +437,7 @@ none of their files are used):
 - [FFmpeg](https://ffmpeg.org) - movie playback (LGPL)
 - [Dear ImGui](https://github.com/ocornut/imgui) - overlay menu and start screen (MIT)
 - [Baloo 2](https://github.com/EkType/Baloo2) by Ek Type - the start screen's font (SIL Open Font License 1.1, `third_party/fonts/Baloo2/OFL.txt`)
+- [Hylia Serif](https://artsyomni.com/hyliaserif) by Omni Jacala - the start screen's title and this page's header (free, not for profit; `third_party/fonts/HyliaSerif/README.md`)
 - [BIZ UDPGothic](https://github.com/googlefonts/morisawa-biz-ud-gothic) by Morisawa - the game's text on Linux when you haven't imported the Switch fonts: a free font from the same universal-design gothic family as the Switch's UD Shin Go (SIL Open Font License 1.1, `third_party/fonts/BIZUDPGothic/OFL.txt`)
 - [DejaVu Sans](https://dejavu-fonts.github.io) - the in-game menu and button letters when no system font fits, and the game text's last resort (Bitstream Vera / DejaVu license, `third_party/fonts/DejaVu/LICENSE`)
 - [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) - Windows and Linux renderer (MIT)
@@ -425,6 +445,8 @@ none of their files are used):
   Linux (CC0, `third_party/monocypher/LICENCE.md`)
 - [yyjson](https://github.com/ibireme/yyjson) by YaoYuan - reads and writes randomizer seed files (MIT,
   `third_party/yyjson/LICENSE`)
+- [borealis](https://github.com/encounter/borealis) by Luke Street - its Discord IPC client, adapted for Discord Rich
+  Presence (MIT, `licenses/borealis.txt`)
 - [rgbcx](https://github.com/richgel999/bc7enc) by Richard Geldreich, Jr. - compresses the randomizer's recoloured chest
   and title logo textures (MIT or public domain, `third_party/rgbcx/LICENSE`)
 - [Sparkle](https://sparkle-project.org) - the macOS app's updater (MIT, `Contents/Resources/Sparkle-LICENSE.txt` in the app)
@@ -454,23 +476,25 @@ none of their files are used):
   ahead-of-time shader approach is what the first-launch shader preparation follows (a shipped list of shader variants,
   built on the player's machine from their own game files)
 - The Switch homebrew community's documentation ([Switchbrew](https://switchbrew.org))
+- **borealis** by encounter (https://github.com/encounter/borealis, MIT) - the crash report setup follows its Sentry
+  module, as used by Dusklight (https://github.com/TwilitRealm/dusklight)
 
 ## Legal
 
-LAS Recomp is a fan project. It is not affiliated with, endorsed by or sponsored by Nintendo. *The Legend of Zelda*
+ReAwakening is a fan project. It is not affiliated with, endorsed by or sponsored by Nintendo. *The Legend of Zelda*
 and *Link's Awakening* are trademarks of Nintendo. No game files, game code, assets or fonts are included - not in
 this repository and not in release builds. You must provide your own legally obtained copy of the game files to play.
 
 ## License
 
-LAS Recomp's own code (the recompiler tools, the runtime, the randomizer additions) is open source under the
+ReAwakening's own code (the recompiler tools, the runtime, the randomizer additions) is open source under the
 [MIT License](LICENSE). Third-party components keep their own licenses: LAS-Randomizer (MIT), ported audio renderer code (MIT, see `third_party/`), Dear ImGui (MIT),
-Vulkan Memory Allocator (MIT), SMAA (MIT), AMD FSR 1 (MIT), the Baloo 2 and BIZ UDPGothic fonts (SIL OFL 1.1), the DejaVu Sans font (Bitstream Vera / DejaVu license), SDL 3 (zlib), FFmpeg (LGPL 2.1+, linked dynamically, and statically in the iOS app), the
+Vulkan Memory Allocator (MIT), SMAA (MIT), AMD FSR 1 (MIT), the Baloo 2 and BIZ UDPGothic fonts (SIL OFL 1.1), the Hylia Serif font (free, not for profit), the DejaVu Sans font (Bitstream Vera / DejaVu license), SDL 3 (zlib), FFmpeg (LGPL 2.1+, linked dynamically, and statically in the iOS app), the
 Zig compiler (MIT; its LLVM / Clang / LLD: Apache 2.0 with LLVM exceptions; its C library headers keep their own
 licenses), the iOS kit's Mach-O linker (LLD as built by the Rust project: Apache 2.0 with LLVM exceptions), miniz
-(MIT: the iOS kit and the .ipa it makes), Monocypher (CC0: update signatures), yyjson (MIT: seed files), rgbcx (MIT: randomizer textures), Sparkle (MIT: the macOS updater). The iOS app links SDL 3 and FFmpeg (LGPL 2.1+) statically; the app's `LICENSES/` folder carries each one's licence text, its sources are this repository plus the
+(MIT: the iOS kit and the .ipa it makes), Monocypher (CC0: update signatures), yyjson (MIT: seed files), rgbcx (MIT: randomizer textures), Sparkle (MIT: the macOS updater), sentry-native (MIT) and Crashpad (Apache 2.0: opt-in crash reports). The iOS app links SDL 3 and FFmpeg (LGPL 2.1+) statically; the app's `LICENSES/` folder carries each one's licence text, its sources are this repository plus the
 versions in the table (the LGPL libraries can be relinked: `make deps-ios` builds them from source, `make ipa` the
-app), and the game code library it embeds is built from the player's own game files and never shared. The license covers LAS Recomp's code only - it grants
+app), and the game code library it embeds is built from the player's own game files and never shared. The license covers ReAwakening's code only - it grants
 nothing for Nintendo's game, which you must supply yourself.
 
 This fork's online play (`runtime/hle/laonline*`, `runtime/hle/ztarget.c`, `runtime/hle/dev_flag_names.inc`,
@@ -480,7 +504,9 @@ This fork's online play (`runtime/hle/laonline*`, `runtime/hle/ztarget.c`, `runt
 
 ### Source code of bundled third-party components
 
-Release builds include these components; their source code for the exact versions shipped is available here.
+Release builds include these components; their source code for the exact versions shipped is available here. Each
+Windows, macOS, Linux, Android and iOS package carries their full license texts in `THIRD-PARTY-NOTICES.txt` at its
+root (made from [`licenses/`](licenses)):
 
 | Component | Version | License | Source |
 |---|---|---|---|
@@ -494,9 +520,15 @@ Release builds include these components; their source code for the exact version
 | GCC runtime: libgcc, libstdc++ (Windows) | 16.2.0 | GPL 3.0 with the GCC Runtime Library Exception | https://gcc.gnu.org/ |
 | winpthreads (Windows, mingw-w64) | 14.0.0 | MIT / BSD | https://www.mingw-w64.org/ |
 | Baloo 2 font (SemiBold) | 1.640 | SIL OFL 1.1 | https://github.com/EkType/Baloo2 |
+| Hylia Serif font (Beta) | 0.009 | Free, not for profit (no license file) | https://artsyomni.com/hyliaserif |
 | BIZ UDPGothic font (Regular, Linux) | 1.05 (Google Fonts) | SIL OFL 1.1 | https://github.com/googlefonts/morisawa-biz-ud-gothic, https://github.com/google/fonts/tree/main/ofl/bizudpgothic |
 | DejaVu Sans font (Book, Bold) | 2.37 | Bitstream Vera license (DejaVu changes public domain) | https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37 |
 | SMAA (shader and lookup textures, built in) | 2013 (repository master) | MIT | https://github.com/iryoku/smaa |
+| Vulkan Memory Allocator (Windows, Linux, Android; built in) | 3.3.0 | MIT | https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/releases/tag/v3.3.0 |
+| AMD FidelityFX Super Resolution 1 (Windows, Linux, Android; ported, built in) | 1.0.2 | MIT | https://github.com/GPUOpen-Effects/FidelityFX-FSR/releases/tag/v1.0.2 |
+| volk, libadrenotools, liblinkernsbypass (Android) | vulkan-sdk-1.4.350.1, 8fae8ce, aa39758 | MIT, BSD 2-clause, BSD 2-clause | https://github.com/zeux/volk, https://github.com/bylaws/libadrenotools, https://github.com/bylaws/liblinkernsbypass |
+| Sparkle (macOS updater) | 2.10.1 | MIT | https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1 |
+| AppImage type 2 runtime (Linux; with libfuse 3.15.0, squashfuse 0.5.2) | 20251108 | MIT; libfuse: LGPL 2.1 | https://github.com/AppImage/type2-runtime/releases/tag/20251108 |
 
 The exact build scripts that fetch and build these (with checksums) are in this repository: `tools/build_deps_macos.sh`,
 `tools/build_deps_windows.sh`, `tools/linux/build_deps.sh` and `tools/build_deps_ios.sh`. The Windows build takes SDL 3, shaderc, libiconv and the

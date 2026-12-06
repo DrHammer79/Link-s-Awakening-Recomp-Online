@@ -1,6 +1,6 @@
 # Debug and test hooks
 
-LAS Recomp reads a set of `LARECOMP_*` environment variables. They are for development and testing, not for players:
+ReAwakening reads a set of `LARECOMP_*` environment variables. They are for development and testing, not for players:
 scripted test runs, screenshots, warps, logging, and A/B switches for renderer and timing code. Most are read once, at
 startup or at first use, so set them before launching. Hooks that take a frame number act at that presented frame
 (the count starts at 0 when the app starts and goes on across in-game reboots).
@@ -32,7 +32,7 @@ For launchers and scripts. Every option except the one-shot ones (`--prepare`, `
 |---|---|---|
 | `--play` | `LARECOMP_PLAY=1` | Skip the start screen and start the game. Shaders are still prepared first; if that takes more than a moment (the first start), the start screen shows its progress bar and then plays. |
 | `--data-dir <folder>` | `LARECOMP_DATA_ROOT` | Use this folder for game files, saves, seeds, settings and caches this run. It comes before every other rule (`runtime/paths.h`), writes no `data_root.txt`, and Settings > System > Data folder can't move it. |
-| `--new-data-dir <folder>` | `LARECOMP_NEW_DATA_DIR` | Where to keep the data when LAS Recomp has none yet (a launcher's game folder). If that folder already has data, it's used. If the usual data folder has data, that one is kept, so a player who played before keeps everything. |
+| `--new-data-dir <folder>` | `LARECOMP_NEW_DATA_DIR` | Where to keep the data when ReAwakening has none yet (a launcher's game folder). If that folder already has data, it's used. If the usual data folder has data, that one is kept, so a player who played before keeps everything. |
 | `--game-files <folder>` | `LARECOMP_GAME_FILES` | Use the extracted game files in that folder. If the data folder already has that version set up, the game starts. If not, the start screen sets them up (copy, game code build, shaders) and then plays. |
 | `--prepare` | | The setup without a window, then exit: the game files from `--game-files` if needed, the game code, the shaders. Prints `progress <0-1> <step>` lines on stdout and exits 0 when the game is ready to play. On a failure it prints `error <why>` and exits 1 (details in the log). Stopped (SIGINT / SIGTERM): exits 3; the finished game code pieces are kept, so the next run goes on from there. |
 | `--fullscreen` / `--windowed` | | Start fullscreen or in a window this run. Short for `--set fullscreen=1` / `--set fullscreen=0`. |
@@ -47,13 +47,15 @@ else to a message box. PowerShell doesn't wait for a GUI program: pipe it (`.\la
 use `Start-Process -Wait`.
 
 Started by RecompLauncher (`RECOMPLAUNCHER=1` is set), there is no update check (the launcher installs updates), and
-`RECOMPLAUNCHER_MODE=bigpicture` starts fullscreen unless the command line says `--windowed`.
+`RECOMPLAUNCHER_MODE=bigpicture` starts fullscreen unless the command line says `--windowed`. The log is written as
+for any start (`lasrecomp.log`: next to the exe on Windows, in the data folder on Linux), and its lines also go to the
+stderr the launcher captures.
 
 The Windows zip, the AppImage (at its root) and the Linux tarball carry `recomplauncher.json`
 (`tools/recomplauncher.json`), RecompLauncher's profile: it asks for the extracted game files, runs `--prepare` on
 them, starts the game, and shows a few video settings and the choice of start screen or straight into the game. Both
 pass `--new-data-dir` with the game's install folder: a new player's data goes there, and a player who already has data
-(an earlier install, or LAS Recomp played without the launcher) keeps it where it is. The profile lists both places for
+(an earlier install, or ReAwakening played without the launcher) keeps it where it is. The profile lists both places for
 saves, settings and logs. Not in the macOS .dmg.
 
 Example: a launcher that keeps everything in its own folder.
@@ -88,6 +90,7 @@ lasrecomp --play --data-dir ~/Games/LAS --no-update-check --set resolution=2
 | `LARECOMP_WINDOW_POS` | `x,y` | Window position. |
 | `LARECOMP_HIDDEN` | 1 | Never show the window: renders off screen without taking focus. The game also keeps running when unfocused. |
 | `LARECOMP_SCALE` | number | Force the render height in units of 1080 lines (`0.5` = 540 lines, `1` = 1080, `2` = 2160). Overrides the resolution setting. |
+| `LARECOMP_PRESENT_AREA` | 0 | Downscale with one bilinear tap again (as before the area average) when the game renders larger than the window. For A/B shots. |
 | `LARECOMP_WINDOW_SHOT` | frame | Save the final window image (game and menus) at that frame. |
 | `LARECOMP_SHOT_PATH` | file path | Where `LARECOMP_WINDOW_SHOT` (and the start screen shot) is saved. Default `build/window.png`. |
 | `LARECOMP_EXIT_AFTER_SHOT` | 1 | Exit right after the `LARECOMP_WINDOW_SHOT` image is saved. |
@@ -211,15 +214,19 @@ Use it with `LARECOMP_INPUT` (to get into a save) and `LARECOMP_SAVE_DIR` (so th
 | `LARECOMP_HINT_SHEET` | 0 / 1 | Force the Hint Sheet on or off. |
 | `LARECOMP_ENEMY_RANDOM` | 0 | Turn a seed's enemy randomizer off. |
 | `LARECOMP_NICE_BOMBS` | 0 | Keep the game's one bomb at a time in a randomizer seed. |
-| `LARECOMP_WEATHER` | `off`, `rain`, `snow`, `storm`, `blizzard`, `random` | Override the weather setting. |
-| `LARECOMP_WEATHER_CYCLE` | 0 / 1 | Turn the weather cycle on. |
+| `LARECOMP_WEATHER` | `off`, `rain`, `snow`, `storm`, `blizzard`, `random`, `on` | Override the weather setting (`on`: the season's weather). |
+| `LARECOMP_WEATHER_CYCLE` | 0 / 1 | Turn the seed's weather cycle on. |
 | `LARECOMP_WEATHER_CYCLE_START` | `rain`, `snow`, `storm`, `blizzard` | A new weather cycle starts with this weather, 20 seconds before the next change. |
 | `LARECOMP_WEATHER_CYCLE_SPEED` | multiplier | Run the weather cycle's clock this many times faster. |
+| `LARECOMP_SEASON` | `cycle` | Turn Season: Cycle on (the seasons go round as you play). |
+| `LARECOMP_SEASON_START` | `spring`, `summer`, `autumn`, `winter` | A save without a season file starts in this season, 20 seconds before the next change. |
+| `LARECOMP_SEASON_SPEED` | multiplier | Run the season clock this many times faster. |
+| `LARECOMP_SEASON_LENGTH` | seconds | Each season lasts this long instead of 15 minutes (the 20-second fade stays). |
 | `LARECOMP_WEATHER_HARM` | 1 | Lightning shocks Link outside a Weather Cycle seed too. |
 | `LARECOMP_WEATHER_PUSH` | 1 | Blizzard wind pushes Link outside a Weather Cycle seed too. |
 | `LARECOMP_MENU_AT` | frame | Open the overlay menu at that frame. |
 | `LARECOMP_MENU_TAB` | page number | The page the overlay menu opens on: `2` Save Editor, `3` Randomizer, `4` Warp, `5` Cheats, `7` Cosmetics, `9` Quit, `10` Reset. Other numbers open Settings on that tab (`0` Video, `1` Audio, `6` Gameplay, `8` Controls, `11` General). |
-| `LARECOMP_MENU_BAR` | entry number | Open the menu bar alone, its cursor on that entry: `0` Settings, `1` Cosmetics, `2` Randomizer, `3` Warp, `4` Save Editor, `5` Cheats, `6` Reset, `7` Quit, `8` the close button. |
+| `LARECOMP_MENU_BAR` | entry number | Open the menu bar alone, its cursor on that entry: `0` Settings, `1` Cosmetics, `2` Randomizer, `3` Warp, `4` Save Editor, `5` Achievements, `6` Cheats, `7` Reset, `8` Quit, `9` the close button. |
 | `LARECOMP_TOUCH_SHOW_INPUT` | 0 / 1 | iPhone, iPad and Android: show scripted input (`LARECOMP_INPUT`) on the touch controls, the buttons lit and the stick moved. |
 | `LARECOMP_UPDATE_TAGS` | `tag,tag,...` | The update check sees these release tags instead of asking GitHub (no network). |
 | `LARECOMP_UPDATE_JSON` | file | The update check reads this saved releases list instead of asking GitHub (the update dialog's changelog too). |
@@ -260,6 +267,20 @@ All of these write to the log (`lasrecomp.log` in the data folder, or the run's 
 | `LARECOMP_SAVE_MSL` | 1 | Write translated shaders to `build/msl/` (Metal) or `build/glsl/` (Vulkan), with the source pc as comments. |
 | `LARECOMP_HLE_SKIP` | text | Turn off the host replacement of game functions whose name contains this text. |
 
+### Crash reports
+
+Only in builds made with `CRASH_REPORTS=1` (release and nightly CI with the `SENTRY_DSN` secret; locally `make
+deps-sentry` first). See `runtime/crashreport.cpp`.
+
+| Variable | Values | What it does |
+|---|---|---|
+| `LARECOMP_SENTRY_DSN` | DSN | Report to this project instead of the build's (a `CRASH_REPORTS=1` build without a DSN reports only with this). |
+| `LARECOMP_SENTRY_ENABLED` | 0 | No crash reporting this run. |
+| `LARECOMP_SENTRY_DEBUG` | 1 | sentry-native's own log lines in the log. |
+| `LARECOMP_SENTRY_ENVIRONMENT` | name | The reports' environment instead of the build's (`release`, `nightly`, `development`). |
+| `LARECOMP_CRASH_TEST` | `segv`, `abort` or `fatal`, then `:<seconds>` | Crash on purpose after that many seconds (default 5), to test the whole path. |
+| `LARECOMP_CRASH_CONSENT_TEST` | `enable` / `disable` | Press that button in the consent window a moment after it opens. |
+
 ## Rendering (shared)
 
 These work on both Metal and Vulkan unless noted.
@@ -281,6 +302,7 @@ These work on both Metal and Vulkan unless noted.
 | `LARECOMP_AO_SCALED` | 1 | Scale the ambient occlusion with the frame, as before issue #356 (shows the old haze and dither). |
 | `LARECOMP_SHADOW_SCALE` | 0.5 to 4 | Draw the game's shadow map at this many times the Switch's size, whatever the setting. |
 | `LARECOMP_SHADOW_BIAS_RAW` | 1 | Keep the game's polygon offset slope in the shadow map as it is, instead of scaling it with the map's size (A/B tests). |
+| `LARECOMP_SHADOW_CLIP` | 1 | Clip draws into the shadow map at the light's near plane instead of clamping their depth (A/B tests; Eagle Tower's shadow gets lit gaps, issue #905). |
 | `LARECOMP_AO_NO_GRID` | 1 | Leave the ambient occlusion shaders on the game's own pixel grid when the AO is larger than the Switch's. |
 | `LARECOMP_NO_FRAME_CLEAR` | 1 (Vulkan: 0 / 1) | Don't clear scene render targets at their first use each frame. On Vulkan the default is no clears on integrated GPUs. |
 | `LARECOMP_TEX_FULLHASH` | 1 | Hash every texture in full each time instead of the faster partial checks. |

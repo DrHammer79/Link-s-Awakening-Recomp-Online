@@ -1,5 +1,6 @@
 // LAS Recomp entry: load modules, set up the kernel, run nn::init::Start on the main thread.
 #include <SDL3/SDL.h>
+#include "crashreport.h"
 #include "platform.h"
 #if defined(__ANDROID__) || PLAT_IOS
 #include <SDL3/SDL_main.h>  // (main() becomes SDL_main: SDL's activity runs it on Android, its UIApplication delegate on iOS)
@@ -19,6 +20,7 @@
 #include "hle.h"
 #include "kernel.h"
 #include "rando.h"
+#include "discord.h"
 #include "update.h"
 
 const char *g_romfs_dir;
@@ -224,6 +226,8 @@ static void boot(const char *root) {
     loader_load(exefs);
     rando_boot();  // the chosen seed's data patches go into the freshly loaded module
     { extern void settings_load(void); settings_load(); }
+    discord_poke();  // (Discord Rich Presence: --play skips the start screen)
+    discord_set_scene(rando_seed_dir() ? DISCORD_RANDO : DISCORD_VANILLA);
     { extern void laonline_resume_launch_mode(void); laonline_resume_launch_mode(); }  // (online play: laonline.c)
     kernel_init();
     dispatch_init();
@@ -320,7 +324,7 @@ static const char *const HELP =
     "\n"
     "  --play                 skip the start screen (LARECOMP_PLAY=1)\n"
     "  --data-dir <folder>    keep saves, settings and game files there for this run (LARECOMP_DATA_ROOT)\n"
-    "  --new-data-dir <folder>  keep the data there if LAS Recomp has none yet; existing data stays where it is\n"
+    "  --new-data-dir <folder>  keep the data there if ReAwakening has none yet; existing data stays where it is\n"
     "                         (LARECOMP_NEW_DATA_DIR)\n"
     "  --game-files <folder>  set up the extracted game files from that folder if needed, then play\n"
     "                         (LARECOMP_GAME_FILES)\n"
@@ -371,7 +375,7 @@ void rt_cli_print(const char *s) {
         for (const char *p = s; n && WriteFile(g_cli_out, p, (DWORD)n, &w, NULL) && w; p += w, n -= w) {}
         return;
     }
-    if (!plat_cli_write(s, n)) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "LAS Recomp", s, NULL);
+    if (!plat_cli_write(s, n)) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "ReAwakening", s, NULL);
 #else
     for (const char *p = s; n && g_cli_fd >= 0;) {
         ssize_t w = write(g_cli_fd, p, n);
@@ -477,6 +481,10 @@ int main(int argc, char **argv) {
     int code = cli_options(argc, argv, &list_settings, &prepare);
     if (code >= 0) return code;
     if (list_settings || prepare) rt_cli_init();  // (their output: the stdout they were started with, before the log)
+#if defined(__APPLE__) && !PLAT_IOS
+    extern void old_app_rename_self(void);  // (runtime/ui/old_app.mm: still LAS Recomp.app -> ReAwakening.app, restarted)
+    old_app_rename_self();
+#endif
 #ifdef __APPLE__
     metal_hud_relaunch();
 #endif
@@ -489,6 +497,7 @@ int main(int argc, char **argv) {
     LOG("[boot] guest window %llx-%llx (moving: rt.h)\n", (unsigned long long)GUEST_LO, (unsigned long long)GUEST_HI);
 #endif
     log_startup_info();
+    if (getenv("LARECOMP_RENAMED")) LOG("[boot] the app was renamed from LAS Recomp.app to ReAwakening.app\n"), unsetenv("LARECOMP_RENAMED");
     if (getenv("LARECOMP_REEXEC")) {  // (reserve_guest_space started this process again)
         const char *why = getenv("LARECOMP_REEXEC_WHY"), *n = getenv("LARECOMP_REEXEC");
         if (!why) LOG("[boot] started again (try %s) (LARECOMP_REEXEC set by the caller)\n", n);
@@ -571,12 +580,27 @@ int main(int argc, char **argv) {
 #else
     if (build_ios) { fprintf(stderr, "the iOS export isn't in this build of LAS Recomp\n"); return 1; }
 #endif
+    // opt-in crash reports (runtime/crashreport.h): before the game's crash handlers (boot), which run first and hand
+    // the crash on to it. The player's answer is in the settings.
+    settings_load();
+    crashreport_init();
+    if (crashreport_available()) {  // (ours from here on too, not only once the game boots: start screen crashes get
+        extern void crash_handler_install(void);  //  the log's crash text and the report's log copy)
+        crash_handler_install();
+    }
     // --play (no start screen): its shader preparation all the same, before the boot. Still running after a moment (the
     // first start, cold shader caches): the start screen with its bar, then the game. (Test runs: as before.)
     if (skip_launcher && !no_launcher && !getenv("LARECOMP_INPUT") && !build_ios) {
         extern bool launcher_play_prepare(const char *root);
         extern void launcher_autoplay(void);
         if (!launcher_play_prepare(root)) skip_launcher = false, launcher_autoplay();
+    }
+    {   // how to open the menu: a notice over the game after PLAY (runtime/ui/menu.mm; the start screen's PLAY arms it
+        // too). --play and --game-files skip that PLAY; test runs don't show it unless LARECOMP_MENU_HINT=1.
+        extern void menu_hint_arm(void);
+        bool cli_play = (pe && *pe && strcmp(pe, "0")) || (gf && *gf);
+        if ((skip_launcher && cli_play && !no_launcher && !getenv("LARECOMP_INPUT")) || getenv("LARECOMP_MENU_HINT"))
+            menu_hint_arm();
     }
     for (bool title = !skip_launcher;;) {
         if (title && no_launcher) {

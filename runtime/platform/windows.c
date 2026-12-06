@@ -8,8 +8,10 @@
 #include <psapi.h>  // (K32GetProcessMemoryInfo: in kernel32, no psapi.lib)
 #include <timeapi.h>
 #include <io.h>
+#include <signal.h>
 #include <wchar.h>
 
+#include "../crashreport.h"
 #include "../platform.h"
 
 void rt_crash_explain(char *out, size_t n, const char *log_path);  // runtime/crash_explain.c
@@ -305,7 +307,8 @@ int plat_thread_realtime_check(uint64_t period_ns) { (void)period_ns; return -1;
 // ---- process
 // GUI launches keep their own append-only log; lasrecomp.log names the latest run, with five recent backups.
 // A launcher and the game it starts share one session, so another launch cannot truncate either writer.
-static char g_log_path[MAX_PATH], g_log_latest[MAX_PATH];
+static char g_log_path[MAX_PATH], g_log_latest[MAX_PATH], g_log_dir[MAX_PATH];
+static bool g_alias_stale;  // (lasrecomp.log still names an older run: publish_log copies, if this run is the newest)
 static char g_log_tag[MAX_PATH + 16];
 static HANDLE g_log_mutex;
 
@@ -321,11 +324,12 @@ static bool log_live_lock(HANDLE file, bool exclusive) {
     return LockFileEx(file, LOCKFILE_FAIL_IMMEDIATELY | (exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0), 0, 1, 0, &at);
 }
 
-typedef struct { char name[MAX_PATH]; FILETIME created; } SessionLog;
+// Launch order is the stamp in the name (fixed-width hex, so the names sort by it), not the creation time: NTFS
+// file name tunneling can hand a new log the creation time of one pruned moments before (CI run 46815224256).
+typedef struct { char name[MAX_PATH]; } SessionLog;
 static int newest_log(const void *a, const void *b) {
     const SessionLog *x = a, *y = b;
-    int time = CompareFileTime(&y->created, &x->created);
-    return time ? time : strcmp(y->name, x->name);
+    return strcmp(y->name, x->name);
 }
 static bool session_log_name(const char *name) {  // lasrecomp-backup-<filetime hex>-<pid>.log
     if (strncmp(name, "lasrecomp-backup-", 17)) return false;
@@ -365,24 +369,33 @@ static void keep_legacy_log(const char *dir) {
             CopyFileA(g_log_latest, path, TRUE);
     }
 }
-static void prune_logs(const char *dir) {
+// The session logs in dir, newest first (NULL with *count 0 when there are none).
+static SessionLog *list_logs(const char *dir, size_t *count) {
+    *count = 0;
     char path[MAX_PATH];
-    if (snprintf(path, sizeof path, "%slasrecomp-backup-*.log", dir) >= (int)sizeof path) return;
+    if (snprintf(path, sizeof path, "%slasrecomp-backup-*.log", dir) >= (int)sizeof path) return NULL;
     WIN32_FIND_DATAA data;
     HANDLE find = FindFirstFileA(path, &data);
-    if (find == INVALID_HANDLE_VALUE) return;
+    if (find == INVALID_HANDLE_VALUE) return NULL;
     SessionLog *logs = NULL;
     size_t n = 0;
     do {
         if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) || !session_log_name(data.cFileName)) continue;
         SessionLog *next = realloc(logs, (n + 1) * sizeof *logs);
-        if (!next) { free(logs); FindClose(find); return; }
+        if (!next) { free(logs); FindClose(find); return NULL; }
         logs = next;
         snprintf(logs[n].name, sizeof logs[n].name, "%s", data.cFileName);
-        logs[n++].created = data.ftCreationTime;
+        n++;
     } while (FindNextFileA(find, &data));
     FindClose(find);
     if (n > 1) qsort(logs, n, sizeof *logs, newest_log);
+    *count = n;
+    return logs;
+}
+static void prune_logs(const char *dir) {
+    char path[MAX_PATH];
+    size_t n;
+    SessionLog *logs = list_logs(dir, &n);
     for (size_t i = 5; i < n; i++) {
         if (snprintf(path, sizeof path, "%s%s", dir, logs[i].name) >= (int)sizeof path) continue;
         HANDLE f = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -394,10 +407,106 @@ static void prune_logs(const char *dir) {
     free(logs);
 }
 
+// Started by RecompLauncher: it keeps our stderr (a pipe) as its own game output file, which players send with their
+// reports, and its crash report looks for lasrecomp.log next to the exe. The log takes stderr as for a GUI launch, and
+// a thread copies each new line of it into the launcher's stream. Following the file (rather than a pipe in front of
+// it) keeps every line in the log even when the process dies before the copy; a relaunched game (plat_exec) writes
+// the same file while this process waits, so its lines reach the stream too.
+static HANDLE g_tee_out = INVALID_HANDLE_VALUE, g_tee_log = INVALID_HANDLE_VALUE;
+static SRWLOCK g_tee_lock = SRWLOCK_INIT;
+
+// Copy what the log has that the stream hasn't yet. wait: false from a crash (the copying thread may be the one that
+// crashed, holding the lock).
+static void log_tee_drain(bool wait) {
+    if (g_tee_log == INVALID_HANDLE_VALUE) return;
+    fflush(stderr);
+    if (wait) AcquireSRWLockExclusive(&g_tee_lock);
+    else if (!TryAcquireSRWLockExclusive(&g_tee_lock)) return;
+    char buf[16384];
+    DWORD r, w;
+    while (ReadFile(g_tee_log, buf, sizeof buf, &r, NULL) && r)
+        for (char *p = buf; r; p += w, r -= w)
+            if (!WriteFile(g_tee_out, p, r, &w, NULL) || !w) goto done;  // (the launcher went away: the log has it all)
+done:
+    ReleaseSRWLockExclusive(&g_tee_lock);
+}
+
+static DWORD WINAPI log_tee_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        log_tee_drain(true);
+        Sleep(50);
+    }
+    return 0;
+}
+
+static void log_tee_start(HANDLE out) {
+    g_tee_log = CreateFileA(g_log_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (g_tee_log == INVALID_HANDLE_VALUE) { CloseHandle(out); return; }
+    g_tee_out = out;
+    HANDLE t = CreateThread(NULL, 0, log_tee_thread, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+}
+
+// Some ReFS volumes (GitHub's Windows runners) refuse MoveFileEx's replace with ERROR_ACCESS_DENIED while the old
+// lasrecomp.log is a link to a session log that is still open. A POSIX-semantics rename replaces the name all the
+// same. (Declared here for older mingw headers: FileRenameInfoEx and the FILE_RENAME_INFO layout with Flags.)
+#ifndef FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+#define FILE_RENAME_FLAG_REPLACE_IF_EXISTS 0x1
+#endif
+#ifndef FILE_RENAME_FLAG_POSIX_SEMANTICS
+#define FILE_RENAME_FLAG_POSIX_SEMANTICS 0x2
+#endif
+#define LOG_RENAME_INFO_EX ((FILE_INFO_BY_HANDLE_CLASS)22)
+typedef struct { DWORD flags; HANDLE root; DWORD length; WCHAR name[MAX_PATH]; } LogRenameInfo;
+static DWORD g_alias_err[2];  // (MoveFileEx's and the POSIX rename's errors, for the log)
+static bool replace_alias(const char *from) {
+    if (MoveFileExA(from, g_log_latest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    g_alias_err[0] = GetLastError();
+    HANDLE file = CreateFileA(from, DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) { g_alias_err[1] = GetLastError(); return false; }
+    LogRenameInfo info = {.flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS};
+    int chars = MultiByteToWideChar(CP_ACP, 0, g_log_latest, -1, info.name, MAX_PATH);
+    info.length = chars > 1 ? (DWORD)(chars - 1) * sizeof(WCHAR) : 0;
+    bool done = chars > 1 && SetFileInformationByHandle(file, LOG_RENAME_INFO_EX, &info,
+                                                        FIELD_OFFSET(LogRenameInfo, name) + (DWORD)chars * sizeof(WCHAR));
+    if (!done) g_alias_err[1] = GetLastError();
+    CloseHandle(file);
+    return done;
+}
+
+// When lasrecomp.log couldn't be pointed at this run, copy the log there on exit, but only from the newest session
+// in the folder (the same order as pruning), so an older run's exit never replaces the newest report. The copy goes
+// in under another name first: lasrecomp.log may be a link to an older session's log, which writing through it
+// would overwrite. Failing that rename too, the link itself is removed and the copy written in its place.
+static void publish_stale_alias(void) {
+    size_t n;
+    SessionLog *logs = list_logs(g_log_dir, &n);
+    const char *name = strrchr(g_log_path, '\\');
+    bool newest = n && !strcmp(logs[0].name, name ? name + 1 : g_log_path);
+    free(logs);
+    if (!newest) return;
+    char next[MAX_PATH];
+    if (snprintf(next, sizeof next, "%slasrecomp-current-%lu.tmp", g_log_dir, (unsigned long)GetCurrentProcessId()) >=
+        (int)sizeof next) return;
+    bool copied = CopyFileA(g_log_path, next, FALSE);
+    DWORD copy_err = copied ? 0 : GetLastError();
+    if (copied && replace_alias(next)) { DeleteFileA(next); return; }
+    DeleteFileA(next);
+    bool removed = DeleteFileA(g_log_latest);
+    DWORD remove_err = removed ? 0 : GetLastError();
+    if (removed && CopyFileA(g_log_path, g_log_latest, TRUE)) return;
+    fprintf(stderr, "[log] lasrecomp.log not updated on exit (copy %lu, move %lu, rename %lu, delete %lu, copy %lu)\n",
+            copy_err, g_alias_err[0], g_alias_err[1], remove_err, removed ? GetLastError() : 0);
+}
+
 // NTFS can give the newest session both names, keeping lasrecomp.log current even after a crash. On filesystems
 // without hard links, copy on exit instead. The unique session header identifies who owns the latest report;
-// creation times can collide for simultaneous launches. The startup mutex also covers this replacement.
+// stamps can collide for simultaneous launches. The startup mutex also covers this replacement.
 static void publish_log(void) {
+    log_tee_drain(true);
     if (!g_log_path[0] || !lock_logs()) return;
     fflush(stdout); fflush(stderr);
     HANDLE latest = CreateFileA(g_log_latest, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -412,6 +521,7 @@ static void publish_log(void) {
                  current.nFileIndexLow != session.nFileIndexLow);
     if (latest != INVALID_HANDLE_VALUE) CloseHandle(latest);
     if (copy) CopyFileA(g_log_path, g_log_latest, FALSE);
+    else if (g_alias_stale) publish_stale_alias();
     ReleaseMutex(g_log_mutex);
 }
 
@@ -447,21 +557,29 @@ bool plat_cli_write(const char *s, size_t n) {
     return true;
 }
 
+const char *plat_log_path(void) { return g_log_path; }
 bool plat_cli_tty(void) { return g_cli_console && (g_log_path[0] || g_cli_attached); }
 
 static void log_to_file_without_console(void) {
-    // An inherited pipe/file (tools, terminal) is already somewhere useful. Only the GUI launch needs redirecting.
+    // An inherited pipe/file (tools, terminal) is already somewhere useful. Only the GUI launch needs redirecting,
+    // and RecompLauncher's, which gets the log's lines as well (log_tee_drain).
     // A relaunched game must still join its GUI session and publish its fallback copy on exit.
-    const char *inherited = getenv("LASRECOMP_LOG_FILE");
-    bool fresh = !inherited || !*inherited;
-    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    if (fresh && !g_cli && err && err != INVALID_HANDLE_VALUE && GetFileType(err) != FILE_TYPE_UNKNOWN) return;
+    const char *inherited = getenv("LASRECOMP_LOG_FILE"), *rl = getenv("RECOMPLAUNCHER");
+    bool fresh = !inherited || !*inherited, launcher = rl && *rl && strcmp(rl, "0");
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE), tee = INVALID_HANDLE_VALUE;
+    if (fresh && !g_cli && err && err != INVALID_HANDLE_VALUE && GetFileType(err) != FILE_TYPE_UNKNOWN) {
+        if (!launcher) return;
+        // (before freopen below closes the inherited handle)
+        if (!DuplicateHandle(GetCurrentProcess(), err, GetCurrentProcess(), &tee, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            return;
+    }
     char dir[MAX_PATH];
     DWORD n = GetModuleFileNameA(NULL, dir, sizeof dir);
     if (!n || n >= sizeof dir) return;
     char *slash = strrchr(dir, '\\');
     if (!slash) return;
     slash[1] = 0;
+    snprintf(g_log_dir, sizeof g_log_dir, "%s", dir);
     if (snprintf(g_log_latest, sizeof g_log_latest, "%slasrecomp.log", dir) >= (int)sizeof g_log_latest) return;
     unsigned long long hash = 14695981039346656037ull;
     for (const unsigned char *p = (const unsigned char *)g_log_latest; *p; p++) hash = (hash ^ *p) * 1099511628211ull;
@@ -470,6 +588,13 @@ static void log_to_file_without_console(void) {
     if (!lock_logs()) return;
     FILETIME now; GetSystemTimeAsFileTime(&now);
     unsigned long long stamp = ((unsigned long long)now.dwHighDateTime << 32) | now.dwLowDateTime;
+    if (fresh) {  // (after every earlier launch, even within one clock tick or after the clock went back)
+        size_t n;
+        SessionLog *logs = list_logs(dir, &n);
+        unsigned long long last = n ? strtoull(logs[0].name + 17, NULL, 16) : 0;
+        if (stamp <= last) stamp = last + 1;
+        free(logs);
+    }
     int used = fresh ? snprintf(g_log_path, sizeof g_log_path, "%slasrecomp-backup-%016llx-%lu.log", dir, stamp,
                                (unsigned long)GetCurrentProcessId())
                      : snprintf(g_log_path, sizeof g_log_path, "%s", inherited);
@@ -515,14 +640,21 @@ static void log_to_file_without_console(void) {
                 if (!staged) DeleteFileA(next);
             }
         }
-        if (staged) {
-            MoveFileExA(next, g_log_latest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-            DeleteFileA(next);
-        }
+        g_alias_stale = !staged || !replace_alias(next);
+        if (staged) DeleteFileA(next);
+        if (staged && g_alias_stale)
+            fprintf(stderr, "[log] lasrecomp.log still names an older run (move %lu, rename %lu); copying it on exit\n",
+                    g_alias_err[0], g_alias_err[1]);
+        // A relaunched game (plat_exec) publishes this session's log on exit: it needs to know too.
+        if (g_alias_stale) _putenv_s("LASRECOMP_LOG_STALE", "1");
         prune_logs(dir);
+    } else {
+        const char *stale = getenv("LASRECOMP_LOG_STALE");
+        g_alias_stale = stale && *stale;
     }
     atexit(publish_log);
     ReleaseMutex(g_log_mutex);
+    if (tee != INVALID_HANDLE_VALUE) log_tee_start(tee);
 }
 
 // The recompiled game code is built for x86-64-v3 (Makefile GENARCH: AVX2, FMA, BMI2): say so instead of crashing
@@ -533,8 +665,8 @@ static void require_cpu(void) {
 #else
     __builtin_cpu_init();
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2")) return;
-    MessageBoxA(NULL, "LAS Recomp needs a CPU with AVX2 (Intel Haswell / 2013 or newer, AMD Excavator / Zen or newer).",
-                "LAS Recomp", MB_ICONERROR | MB_OK);
+    MessageBoxA(NULL, "ReAwakening needs a CPU with AVX2 (Intel Haswell / 2013 or newer, AMD Excavator / Zen or newer).",
+                "ReAwakening", MB_ICONERROR | MB_OK);
     ExitProcess(1);
 #endif
 }
@@ -542,12 +674,13 @@ static void require_cpu(void) {
 // Fatal error (rt_fatal_trace): what happened in plain words (runtime/crash_explain.c) in a message box, when there is
 // no console; the technical lines stay in the log.
 void plat_fatal_notice(void) {
+    log_tee_drain(false);
     publish_log();
     char text[1600];
     rt_crash_explain(text, sizeof text, g_log_path);
     if (!g_log_path[0]) return;
     fflush(stderr);
-    MessageBoxA(NULL, text, "LAS Recomp", MB_ICONERROR | MB_OK);
+    MessageBoxA(NULL, text, "ReAwakening", MB_ICONERROR | MB_OK);
 }
 
 bool plat_module_name(uint64_t pc, char *out, size_t n) {
@@ -677,6 +810,7 @@ void plat_exec(char *const argv[]) {
     DWORD code = 1;
     if (!GetExitCodeProcess(pi.hProcess, &code)) code = 1;
     CloseHandle(pi.hProcess);
+    log_tee_drain(true);
     ExitProcess(code);
 }
 
@@ -714,8 +848,13 @@ void plat_print_backtrace(void) {
     }
 }
 
+// The filter that was there before ours: crashpad's, when crash reports are on (runtime/crashreport.h)
+static LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter;
+#define LAS_FATAL_EXCEPTION 0xE04C4153u  // (plat_fatal_handoff: a fatal error, described already)
+
 static LONG WINAPI unhandled_filter(EXCEPTION_POINTERS *ep) {
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    if (er->ExceptionCode == LAS_FATAL_EXCEPTION) return g_prev_filter ? g_prev_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
     uint64_t fa = er->NumberParameters >= 2 ? er->ExceptionInformation[1] : 0;
     char what[48];
     snprintf(what, sizeof what, "exception %08lx", er->ExceptionCode);
@@ -728,15 +867,39 @@ static LONG WINAPI unhandled_filter(EXCEPTION_POINTERS *ep) {
     if (VirtualQuery((void *)(uintptr_t)CTX_SP(ep->ContextRecord), &mi, sizeof mi) && mi.State == MEM_COMMIT)
         lr = *(uint64_t *)(uintptr_t)CTX_SP(ep->ContextRecord);
 #endif
-    rt_fault_report(what, fa, CTX_PC(ep->ContextRecord), lr);
+    rt_fault_describe(what, fa, CTX_PC(ep->ContextRecord), lr);
+    if (g_prev_filter) return g_prev_filter(ep);  // (crashpad: the report, with the exception's own state)
+    signal(SIGABRT, SIG_DFL);
+    abort();
 }
 
+// A fatal error (rt_fatal_trace) with crash reports on: an exception crashpad's filter takes (it never sees abort())
+void plat_fatal_handoff(void) {
+    if (g_prev_filter && crashreport_available()) RaiseException(LAS_FATAL_EXCEPTION, EXCEPTION_NONCONTINUABLE, 0, NULL);
+}
+
+// abort() (std::terminate, a failed assert): the crash text in the log as for any crash, then the handler from before
+// ours - sentry's, when crash reports are on, which hands it to crashpad. (rt_fatal_trace's own abort() comes with
+// SIGABRT at its default: described already.)
+static void (*g_prev_abort)(int);
+static void abort_handler(int sig) {
+    static volatile LONG depth;
+    if (InterlockedIncrement(&depth) > 1) return;  // (the report itself aborting)
+    rt_fault_describe("abort()", 0, 0, 0);
+    void (*prev)(int) = g_prev_abort;
+    if (prev && prev != SIG_DFL && prev != SIG_IGN) prev(sig);
+}
+
+// Again after crashpad starts mid-session (crash reports turned on: runtime/crashreport.cpp) - its filter and abort
+// handler went in on top of ours - so ours run first and hand on to them.
 void plat_crash_handler_install(void) {
     ULONG guarantee = 64 << 10;  // room for the report after a stack overflow
     SetThreadStackGuarantee(&guarantee);
-    if (g_report_crashes) return;
     g_report_crashes = true;
-    SetUnhandledExceptionFilter(unhandled_filter);
+    LPTOP_LEVEL_EXCEPTION_FILTER prev = SetUnhandledExceptionFilter(unhandled_filter);
+    if (prev != unhandled_filter) g_prev_filter = prev;
+    void (*prev_abort)(int) = signal(SIGABRT, abort_handler);
+    if (prev_abort != abort_handler && prev_abort != SIG_ERR) g_prev_abort = prev_abort;
 }
 
 // ---- POSIX shims (win_compat.h)
@@ -844,12 +1007,41 @@ int plat_proc_wait(PlatProc p, bool block) {
 // not redirects) are ordinary files and folders. w: a \\?\ path in a 32768-wide buffer, len its length; attr and
 // tag: its FindFirstFile attributes and reparse tag.
 static bool cloud_placeholder(DWORD tag) { return (tag & 0xFFFF0FFF) == 0x9000001A; }  // IO_REPARSE_TAG_CLOUD(_1.._F)
+// A read-only file's name removed without clearing the attribute: a hard link's attributes are its file's, and the
+// data folder's game files are hard links to the player's own (runtime/romfs_build.c) - clearing it there made their
+// files writable. Windows 10 1809 and later; false elsewhere (the caller clears it then).
+#ifndef FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
+#define FILE_DISPOSITION_FLAG_DELETE 0x1
+#define FILE_DISPOSITION_FLAG_POSIX_SEMANTICS 0x2
+#define FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE 0x10
+typedef struct { DWORD Flags; } FILE_DISPOSITION_INFO_EX;
+#endif
+static bool delete_keep_attributes(const wchar_t *w) {
+    HANDLE h = CreateFileW(w, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FILE_DISPOSITION_INFO_EX d = {FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS |
+                                  FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE};
+    bool ok = SetFileInformationByHandle(h, (FILE_INFO_BY_HANDLE_CLASS)21 /* FileDispositionInfoEx */, &d, sizeof d);
+    CloseHandle(h);
+    return ok;
+}
+
 static bool remove_tree_w(wchar_t *w, size_t len, DWORD attr, DWORD tag) {
     bool dir = attr & FILE_ATTRIBUTE_DIRECTORY;
     if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) && !cloud_placeholder(tag))  // junction / symlink: the link only
         return dir ? RemoveDirectoryW(w) != 0 : DeleteFileW(w) != 0;
+    if (!dir) {
+        // (attr is the folder entry's copy, which NTFS updates only for the name a change went through: a file made
+        // read-only through the player's own name still reads as writable here, and DeleteFileW is then refused)
+        if (!(attr & FILE_ATTRIBUTE_READONLY) && DeleteFileW(w)) return true;
+        if (delete_keep_attributes(w)) return true;
+        DWORD now = GetFileAttributesW(w);  // (the file's own; Windows before 10 1809: cleared to delete)
+        if (now != INVALID_FILE_ATTRIBUTES && (now & FILE_ATTRIBUTE_READONLY))
+            SetFileAttributesW(w, now & ~FILE_ATTRIBUTE_READONLY);
+        return DeleteFileW(w) != 0;
+    }
     if (attr & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(w, attr & ~FILE_ATTRIBUTE_READONLY);
-    if (!dir) return DeleteFileW(w) != 0;
     bool ok = true;
     if (len + 3 >= 32768) return false;
     wcscpy(w + len, L"\\*");

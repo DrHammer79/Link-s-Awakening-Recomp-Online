@@ -37,6 +37,7 @@ static void log_to_file_in_app(void) {
 }
 
 void plat_cli_begin(void) { cli_keep_stderr(); }
+const char *plat_log_path(void) { return g_log_path; }
 bool plat_cli_write(const char *s, size_t n) { return cli_write(s, n, g_log_path[0] != 0); }
 bool plat_cli_tty(void) { return g_cli_isatty && g_log_path[0]; }
 
@@ -86,7 +87,7 @@ void plat_fatal_notice(void) {
     if (!g_log_path[0]) return;
     fflush(stderr);
     CFStringRef msg = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
-    CFUserNotificationDisplayAlert(0, kCFUserNotificationStopAlertLevel, NULL, NULL, NULL, CFSTR("LAS Recomp"), msg,
+    CFUserNotificationDisplayAlert(0, kCFUserNotificationStopAlertLevel, NULL, NULL, NULL, CFSTR("ReAwakening"), msg,
                                    CFSTR("OK"), NULL, NULL, NULL);
     if (msg) CFRelease(msg);
 }
