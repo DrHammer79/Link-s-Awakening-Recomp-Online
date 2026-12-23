@@ -401,6 +401,8 @@ $(B)/third_party/miniz.o: $(MINIZ)/.fetched
 $(B)/rt/zipfile.o: $(MINIZ)/.fetched
 $(B)/rt/zipfile.o: RTFLAGS += -I$(MINIZ)
 
+# (set before the gen rule: make reads a rule's prerequisites as it gets to it, so set later, gen never rebuilt lasgen)
+LASGEN := build/lasgen$(if $(filter windows,$(PLATFORM)),.exe)
 gen: $(LASGEN)
 	$(LASGEN) sdk extracted/exefs/sdk 0x7004000000 $(GEN)/sdk --hle runtime/hle/hle_symbols.txt $(GENSIMD)
 	$(LASGEN) main extracted/exefs/main 0x7000000000 $(GEN)/main $(GENSIMD)
@@ -533,7 +535,6 @@ $(LASRANDO): $(LASRANDO_C) $(LASRANDO_CXX) $(wildcard runtime/rando/*.h runtime/
 # tools/test_gen_cpp.py
 # Built for the machine it runs on, with the plain compiler: an iOS or cross (ARCH=) build's CXX targets the device.
 HOSTCXX ?= clang++
-LASGEN := build/lasgen$(if $(filter windows,$(PLATFORM)),.exe)
 lasgen: $(LASGEN)
 $(LASGEN): $(wildcard runtime/gen/*.cpp runtime/gen/*.hpp runtime/gen/*.h runtime/gen/*.inc) runtime/game_addresses/versions.h \
            $(wildcard runtime/game_addresses/patches_v*.h)
