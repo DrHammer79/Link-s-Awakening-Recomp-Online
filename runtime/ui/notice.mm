@@ -86,6 +86,8 @@ extern char g_window_shot_request[256];  // runtime/hle/hookshot.c (test shots)
 namespace {
 enum Conn { CONN_UNKNOWN, CONN_WIRED, CONN_WIRELESS };
 struct Pop {
+    bool message = false;  // a message (notice_message): head and line in English, shown translated; else a device's
+    std::string head, line;
     bool added;
     std::string name;
     int conn;
@@ -93,7 +95,10 @@ struct Pop {
     float age = 0;  // (shown) seconds on screen, stopped while the menu is up
     float y = -1;   // its top now (eases toward its place in the stack; -1: not placed yet)
 };
-const float kIn = 0.30f, kHold = 3.4f, kOut = 0.30f, kLife = kIn + kHold + kOut;
+const float kIn = 0.30f, kHold = 3.4f, kOut = 0.30f;
+const float kMsgHold = 8.0f;  // (a message is read, not glanced at)
+float hold_of(const Pop &p) { return p.message ? kMsgHold : kHold; }
+float life_of(const Pop &p) { return kIn + hold_of(p) + kOut; }
 const double kSettle = 0.35;  // a change waits this long first: a pad gone and back (Steam Input swapping a physical
                               // pad for its virtual one, a loose cable) in that time shows nothing
 const int kMaxShown = 3;
@@ -206,11 +211,16 @@ void notice_poll(void) {
     }
     g_first = false;
     test_script(now);
-    if (!on) g_pending.clear(), g_shown.clear();
+    if (!on) {  // (device pop-ups off: theirs go, messages stay)
+        for (std::vector<Pop> *v : {&g_pending, &g_shown})
+            for (size_t i = 0; i < v->size();)
+                if (!(*v)[i].message) v->erase(v->begin() + i);
+                else i++;
+    }
     // settled ones take a free place (waiting under the in-game menu; dropped if they waited long: old news)
     for (size_t i = 0; i < g_pending.size();) {
         Pop &p = g_pending[i];
-        if (now - p.since > 30) { g_pending.erase(g_pending.begin() + i); continue; }
+        if (now - p.since > 30 && !p.message) { g_pending.erase(g_pending.begin() + i); continue; }
         if (now - p.since >= kSettle && !g_menu_open && (int)g_shown.size() < kMaxShown) {
             g_shown.push_back(p);
             g_pending.erase(g_pending.begin() + i);
@@ -218,6 +228,15 @@ void notice_poll(void) {
         }
         i++;
     }
+}
+
+void notice_message(const char *head, const char *line) {
+    std::lock_guard<std::mutex> lk(g_lock);
+    Pop p;
+    p.message = true, p.head = head, p.line = line, p.added = true, p.conn = CONN_UNKNOWN;
+    p.since = SDL_GetTicksNS() / 1e9 - kSettle;  // (nothing to settle: shown at the next poll)
+    g_pending.push_back(p);
+    fprintf(stderr, "[notice] message: %s - %s\n", head, line);
 }
 
 bool notice_wanted(bool menu_open) {
@@ -234,7 +253,7 @@ void notice_draw(ImVec2 ds, float scale, ImFont *font) {
     g_last_draw = now;
     for (Pop &p : g_shown) p.age += dt;
     for (size_t i = 0; i < g_shown.size();)  // (gone: the ones under it move up)
-        if (g_shown[i].age >= kLife) g_shown.erase(g_shown.begin() + i);
+        if (g_shown[i].age >= life_of(g_shown[i])) g_shown.erase(g_shown.begin() + i);
         else i++;
     if (g_shown.empty()) return;
     {   // (test, in game: LARECOMP_NOTICE_SHOTS=<dir> - the window at these times after the first pop-up came)
@@ -265,17 +284,18 @@ void notice_draw(ImVec2 ds, float scale, ImFont *font) {
     float padx = 30 * scale, pady = 20 * scale, gap = 8 * scale, bar = 5 * scale, ih = hs * 0.95f, ig = 10 * scale;
     float margin = 32 * scale, space = 12 * scale;
     float h = pady + hs + gap + ns + pady + bar;
-    float maxw = fminf(ds.x * 0.45f, 640 * scale);
+    float maxw_dev = fminf(ds.x * 0.45f, 640 * scale);
     float y = margin;
     for (Pop &p : g_shown) {
-        std::string head = i18n_upper(p.added ? L("Controller connected") : L("Controller disconnected"));
-        // the name as SDL has it, cut short with "..." when it doesn't fit
-        std::string name = p.name;
-        float icons = ih * 1.55f + (p.added && p.conn != CONN_UNKNOWN ? ig + ih * 0.95f : 0);
+        std::string head = i18n_upper(p.message ? L(p.head.c_str()) : p.added ? L("Controller connected") : L("Controller disconnected"));
+        // the name as SDL has it (a message: its line), cut short with "..." when it doesn't fit
+        std::string name = p.message ? L(p.line.c_str()) : p.name;
+        float maxw = p.message ? fminf(ds.x * 0.7f, 1200 * scale) : maxw_dev;  // (a message: a sentence, not a name)
+        float icons = p.message ? ih * 0.9f : ih * 1.55f + (p.added && p.conn != CONN_UNKNOWN ? ig + ih * 0.95f : 0);
         float hw = font->CalcTextSizeA(hs, FLT_MAX, 0, head.c_str()).x + ig * 2 + icons;
         float nw = font->CalcTextSizeA(ns, FLT_MAX, 0, name.c_str()).x;
         float inner = fminf(maxw - 2 * padx, fmaxf(fmaxf(hw, nw), 360 * scale - 2 * padx));
-        while (name.size() > 1 && font->CalcTextSizeA(ns, FLT_MAX, 0, (name + "...").c_str()).x > inner) {
+        while (nw > inner && name.size() > 1 && font->CalcTextSizeA(ns, FLT_MAX, 0, (name + "...").c_str()).x > inner) {  // (fits whole: kept)
             size_t cut = name.size() - 1;
             while (cut > 0 && ((unsigned char)name[cut] & 0xC0) == 0x80) cut--;  // (whole UTF-8 characters)
             name.resize(cut);
@@ -283,8 +303,9 @@ void notice_draw(ImVec2 ds, float scale, ImFont *font) {
         }
         float w = inner + 2 * padx;
         // in: slides in from the right and fades in; out: fades out and slides back a little
-        float alpha = notice_fade(p.age, kIn, kHold, kOut);
-        float slide = p.age < kIn ? 1 - p.age / kIn : p.age > kIn + kHold ? (p.age - kIn - kHold) / kOut * 0.35f : 0;
+        float hold = hold_of(p), life = life_of(p);
+        float alpha = notice_fade(p.age, kIn, hold, kOut);
+        float slide = p.age < kIn ? 1 - p.age / kIn : p.age > kIn + hold ? (p.age - kIn - hold) / kOut * 0.35f : 0;
         slide = slide * slide * (w + margin);
         if (p.y < 0) p.y = y;
         p.y += (y - p.y) * fminf(1.0f, dt * 12);  // (one above it gone: up into its place)
@@ -301,7 +322,15 @@ void notice_draw(ImVec2 ds, float scale, ImFont *font) {
         hv.w = alpha;
         ImU32 ic = fade(th.title), hole = ImGui::ColorConvertFloat4ToU32(ImVec4(0.20f, 0.15f, 0.06f, alpha));
         float ix = x1 - padx - ih * 1.55f, icy = ty + hs * 0.55f;
-        notice_pad_icon(dl, ImVec2(ix, icy), ih, p.added ? ic : fade(th.text_dim), hole);
+        if (p.message) {  // (a download arrow: the stem, its head, the tray under it)
+            float aw = ih * 0.9f, cx = x1 - padx - aw * 0.5f, top = icy - ih * 0.5f, lw = fmaxf(1.5f, ih * 0.13f);
+            dl->AddLine(ImVec2(cx, top), ImVec2(cx, top + ih * 0.62f), ic, lw);
+            dl->AddTriangleFilled(ImVec2(cx - aw * 0.32f, top + ih * 0.42f), ImVec2(cx + aw * 0.32f, top + ih * 0.42f),
+                                  ImVec2(cx, top + ih * 0.78f), ic);
+            dl->AddLine(ImVec2(cx - aw * 0.5f, top + ih * 0.95f), ImVec2(cx + aw * 0.5f, top + ih * 0.95f), ic, lw);
+        } else {
+            notice_pad_icon(dl, ImVec2(ix, icy), ih, p.added ? ic : fade(th.text_dim), hole);
+        }
         if (!p.added) {  // (gone: the pad crossed out)
             float lw = fmaxf(1.5f, 2.2f * scale);
             dl->AddLine(ImVec2(ix - 2 * scale, icy + ih * 0.42f), ImVec2(ix + ih * 1.55f + 2 * scale, icy - ih * 0.5f), fade(th.warn), lw);
@@ -311,7 +340,7 @@ void notice_draw(ImVec2 ds, float scale, ImFont *font) {
             wireless_icon(dl, ImVec2(ix - ig - ih * 0.95f, icy), ih, ic);
         }
         // the bar along the bottom, inside the frame: full when it comes, empty when it goes
-        float frac = fmaxf(0.0f, 1 - p.age / kLife);
+        float frac = fmaxf(0.0f, 1 - p.age / life);
         float in = 12 * scale, by1 = y0 + h - in, by0 = by1 - bar;
         ImVec4 g = th.row_sel;
         g.w = 0.85f * alpha;
@@ -325,6 +354,9 @@ void notice_draw(ImVec2 ds, float scale, ImFont *font) {
 
 // ---- Settings > Interface
 
+static int g_iface_back_frame = -10;  // the frame B / Esc went back to the left column (the menu mustn't close on it)
+bool interface_took_back(void) { return g_iface_back_frame == ImGui::GetFrameCount(); }
+
 void interface_draw(float scale) {
     // Notifications on the left (its value: which kinds are on), its kinds on the right: All / None, then each kind
     // (user 2026-12-06): device pop-ups, and the achievement popups (from General, user 2026-12-06).
@@ -334,10 +366,12 @@ void interface_draw(float scale) {
     const int nk = sizeof kinds / sizeof kinds[0];
     int on = 0;
     for (bool *k : kinds) on += *k;
-    if (in_right && (opt_pressed_back() || (opt_pressed_left() && !opt_focused_lr()))) focus_right = -1;
+    if (in_right && (opt_pressed_back() || (opt_pressed_left() && !opt_focused_lr()))) {
+        focus_right = -1;
+        if (opt_pressed_back()) g_iface_back_frame = ImGui::GetFrameCount();  // (B was the page's: not the menu's as well)
+    }
 
     opt_begin("##interface", scale, true);
-    opt_compact();
     opt_section("Interface");
     if (in_right) opt_mark_next();
     bool open = opt_link("Notifications", "Choose which notifications are shown.", on == nk ? L("All") : on ? L("Some") : L("None"));
@@ -348,49 +382,69 @@ void interface_draw(float scale) {
     if (focus_right < 0) focus_right = 0, opt_focus_item();
     if (open && !(ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Left))) focus_right = 1;
     bool other_rows = false;  // (rows besides Notifications: each shows its own description on the right)
+    bool other_hov = false;  // (the mouse on one of them: its description alone, even with the cursor in the list)
+    // (user 2026-12-06: the start screen skipped at launch, its shader step kept - launcher.mm g_prep_only)
+    if (opt_toggle("Skip ReAwakening Menu", &g_settings.skip_menu, false,
+                   "Goes straight into the game when you launch ReAwakening."))
+        settings_save();
+    if (opt_item_nav_focused() || ImGui::IsItemHovered()) show_kinds = false, other_hov |= ImGui::IsItemHovered();
+    other_rows = true;
 #if !defined(__ANDROID__) && !PLAT_IOS
     // Discord Rich Presence (runtime/discord.c; user 2026-12-06, like Dusklight's): off clears it at once
     if (opt_toggle("Enable Discord Rich Presence", &g_settings.discord_presence, true,
                    "Shows on Discord that you're playing ReAwakening."))
         settings_save(), discord_poke();
-    if (opt_item_nav_focused() || ImGui::IsItemHovered()) show_kinds = false;
+    if (opt_item_nav_focused() || ImGui::IsItemHovered()) show_kinds = false, other_hov |= ImGui::IsItemHovered();
     other_rows = true;
 #endif
     if (crashreport_available()) {  // (builds with crash reports only: runtime/crashreport.h)
         bool on = g_settings.crash_reports > 0;
         if (opt_toggle("Crash reporting", &on, false, crash_report_text())) crashreport_set(on);
-        if (opt_item_nav_focused() || ImGui::IsItemHovered()) show_kinds = false;
+        if (opt_item_nav_focused() || ImGui::IsItemHovered()) show_kinds = false, other_hov |= ImGui::IsItemHovered();
         other_rows = true;
     }
     if (!other_rows) show_kinds = true;  // (Notifications the only row: as before)
-    if (!show_kinds && !in_right) {
+    // (the mouse leaving, the list comes back with the cursor on the row it was on: hidden, its rows lost the cursor)
+    static int right_row, back_row = -1;
+    if ((!show_kinds && !in_right) || other_hov) {
         opt_split();
         opt_desc_text();
         opt_split_end();
-        in_right = false;
+        if (other_hov && in_right) back_row = right_row;
+        else if (!other_hov) in_right = false;
         return;
     }
     opt_split();
     opt_section("Notifications");
-    opt_list_begin();
+    // (room under it for 2 lines of description, not Crash reporting's whole list: its four rows without a scroll bar,
+    // user 2026-12-22)
+    opt_list_begin(true);
     if (focus_right > 0) focus_right = 0, opt_focus_next_row();
+    auto row_start = [&](int k) { if (back_row == k) back_row = -1, opt_focus_next_row(); };
+    auto row_end = [&](int k) { if (opt_item_nav_focused()) right_row = k; };
+    row_start(0);
     opt_button_next();
     if (opt_action("Select All", "", "Turns every notification on.")) {
         for (bool *k : kinds) *k = true;
         settings_save();
     }
+    row_end(0), row_start(1);
     opt_button_next();
     if (opt_action("Select None", "", "Turns every notification off.")) {
         for (bool *k : kinds) *k = false;
         settings_save();
     }
+    row_end(1);
     opt_section("Types");
+    row_start(2);
     if (opt_toggle("Device Notifications", &g_settings.notify_devices, true,
                    "A pop-up in the top right corner when a controller connects or disconnects."))
         settings_save();
+    row_end(2), row_start(3);
     if (opt_toggle("Achievement Notifications", &g_settings.achievement_popups, false,
                    "Shows a short popup when you earn an achievement."))
         settings_save();
+    row_end(3);
     opt_list_end();
     in_right = opt_in_right();
     opt_desc_text();

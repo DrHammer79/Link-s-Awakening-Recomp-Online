@@ -174,6 +174,8 @@ static int owned(const char *item) {
         {"rooster", "unused0427"}, {"marin-companion", "unused0428"}, {"ghost", "unused0429"}};
     for (size_t i = 0; i < sizeof pets / sizeof *pets; i++)
         if (!strcmp(item, pets[i].tok)) return flag_set(named_flag(pets[i].flag));
+    extern bool wallet_found(void);  // (wallet.c)
+    if (!strcmp(item, "wallet")) return wallet_found();
     if (!strncmp(item, "soul-", 5))
         for (int i = 0;; i++) {
             int kind;
@@ -289,6 +291,8 @@ void hint_sheet_tick(Cpu *c, uint64_t frame) {
     const char *e = next_entry(&i);
     if (!e) { LOG("[hint] no hints.tsv for this seed\n"); return; }
     bool ok = request_common_event(c, e);
+    extern void rando_ach_hint_used(void);  // (No Help Wanted: rando_ach.c)
+    if (ok) rando_ach_hint_used();
     LOG("[hint] shows %s (step %d%s%s)%s\n", e, i, i >= 0 ? ": " : "", i >= 0 ? g_steps[i].loc : "", ok ? "" : " - request failed");
 }
 

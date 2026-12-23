@@ -13,6 +13,7 @@
 #include <windows.h>  // (rt_cli_print: the inherited stdout handle)
 #endif
 
+#include "avx512.h"
 #include "game_addresses.h"
 #include "gamelib.h"
 #include "paths.h"
@@ -183,9 +184,7 @@ static void reboot_idle(void) {  // (main thread, while guest threads stop) keep
 static void teardown(void) {
     uint64_t t0 = plat_now_ns();
     kernel_stop_threads(reboot_idle);
-#ifdef __ANDROID__
     { extern void audio_stop_all(void); audio_stop_all(); }  // (before backend_reset unmaps a placed heap: audio.c)
-#endif
     backend_clear_window();
     backend_reset();
     const ResetFn *start = __start_resets, *stop = __stop_resets;
@@ -276,8 +275,8 @@ static void log_startup_info(void) {
     // as upstream's tools/log_triage.py reads it)
     extern const char *coop_fork_name(void);
     fprintf(stderr, "[fork] %s\n", coop_fork_name());
-    fprintf(stderr, "[info] LAS Recomp %s, %s, %s%s, %s%s%s\n", larecomp_version(), si.os[0] ? si.os : "unknown OS",
-            si.cpu[0] ? si.cpu : "unknown CPU", cores, ram, si.package ? ", " : "", si.package ? si.package : "");
+    fprintf(stderr, "[info] LAS Recomp %s, %s, %s%s%s, %s%s%s\n", larecomp_version(), si.os[0] ? si.os : "unknown OS",
+            si.cpu[0] ? si.cpu : "unknown CPU", cores, avx512_on() ? ", AVX-512" : "", ram, si.package ? ", " : "", si.package ? si.package : "");
 }
 
 #ifdef __APPLE__
@@ -446,7 +445,7 @@ static int cli_options(int argc, char **argv, bool *list, bool *prepare) {
         else if (!strcmp(a, "--version")) {
             extern const char *larecomp_version(void);  // runtime/ui/launcher.mm
             char v[96];
-            snprintf(v, sizeof v, "LAS Recomp %s\n", larecomp_version());
+            snprintf(v, sizeof v, "ReAwakening %s\n", larecomp_version());
             rt_cli_print(v);
             return 0;
         }
@@ -476,7 +475,16 @@ static int cli_options(int argc, char **argv, bool *list, bool *prepare) {
     return -1;
 }
 
+#ifdef main  // (SDL_main.h renamed it - Android, iOS: SDL calls it with argc / argv only)
 int main(int argc, char **argv) {
+    crashreport_move_env(argc, argv, NULL, NULL);
+#elif defined(__APPLE__)
+int main(int argc, char **argv, char **envp, char **apple) {
+    crashreport_move_env(argc, argv, envp, apple);  // (the kernel's environment strings: runtime/crashreport.h)
+#else
+int main(int argc, char **argv, char **envp) {
+    crashreport_move_env(argc, argv, envp, NULL);  // (the kernel's environment strings: runtime/crashreport.h)
+#endif
     bool list_settings = false, prepare = false;
     int code = cli_options(argc, argv, &list_settings, &prepare);
     if (code >= 0) return code;
@@ -585,8 +593,7 @@ int main(int argc, char **argv) {
     settings_load();
     crashreport_init();
     if (crashreport_available()) {  // (ours from here on too, not only once the game boots: start screen crashes get
-        extern void crash_handler_install(void);  //  the log's crash text and the report's log copy)
-        crash_handler_install();
+        plat_crash_handler_install();  //  the log's crash text and the report's log copy)
     }
     // --play (no start screen): its shader preparation all the same, before the boot. Still running after a moment (the
     // first start, cold shader caches): the start screen with its bar, then the game. (Test runs: as before.)
@@ -601,6 +608,16 @@ int main(int argc, char **argv) {
         bool cli_play = (pe && *pe && strcmp(pe, "0")) || (gf && *gf);
         if ((skip_launcher && cli_play && !no_launcher && !getenv("LARECOMP_INPUT")) || getenv("LARECOMP_MENU_HINT"))
             menu_hint_arm();
+    }
+    // Interface > Skip ReAwakening Menu: a plain launch only (not for launchers, --play / --game-files, tests): the
+    // first start screen then shows only its shader preparation, and plays (runtime/ui/launcher.mm)
+    {
+        const char *rl = getenv("RECOMPLAUNCHER");
+        if (!skip_launcher && !no_launcher && !(rl && *rl && strcmp(rl, "0")) && !(gf && *gf) &&
+            !getenv("LARECOMP_FORCE_LAUNCHER") && !getenv("LARECOMP_INPUT")) {
+            extern void launcher_allow_menu_skip(void);
+            launcher_allow_menu_skip();
+        }
     }
     for (bool title = !skip_launcher;;) {
         if (title && no_launcher) {

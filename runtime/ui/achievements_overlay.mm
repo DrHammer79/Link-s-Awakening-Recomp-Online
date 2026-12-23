@@ -1,4 +1,5 @@
 #include "../achievements.h"
+#include "../ach_events.h"
 #include "../game_addresses.h"
 #include "../paths.h"
 #include "imgui.h"
@@ -15,11 +16,16 @@
 #include <cstring>
 #include <deque>
 #include <initializer_list>
+#include <atomic>
 #include <mutex>
+#include <vector>
 extern "C" {
 #include "../hle.h"
 int game_in_play(void);
 const char *rando_seed_dir(void);
+uint64_t rando_ach_ruled_out(void);  // runtime/hle/rando_ach.c: Randomizer rows this seed has lost
+bool nohit_file_ruled_out(void);     // runtime/hle/nohit.c: Untouchable out of reach on the file in play
+uint64_t doorjump_player(uint64_t frame);  // runtime/hle/doorjump.c: PlayerCollision component, position at +0x80
 }
 
 static achievements::Tracker tracker;
@@ -29,6 +35,9 @@ static std::deque<std::array<uint8_t, achievements::SaveSize>> reads;
 static std::deque<size_t> pending;
 static double clock_prev, elapsed, next_sample;
 static std::string last_error;
+static std::mutex live_lock;
+static std::vector<size_t> live_met;          // Live rules met on the game thread, recorded on the render thread
+static std::atomic<bool> live_paused{true};   // our menu is open (it holds the save editor), or no play
 static double now_s() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -42,6 +51,146 @@ extern "C" void achievements_save_read(uint64_t addr, int64_t off, int64_t size)
     if (reads.size() == 16) reads.pop_front();
     reads.push_back(save);
 }
+// Live rules (challenges the save can't show), on the game thread every frame. An attempt starts when Link comes into
+// a room (a 15 x 12 cell of his level, as the rooms' own grid) or, for a whole-area rule, into its area (levels, or
+// rooms of a level, see Rule::level). From then on we note any lost health and every item put on X or Y. The rule's
+// flag turning on in its area, with the attempt still clean, earns it. A load, a reset or our menu starts over
+// without earning.
+struct Attempt {
+    bool in = false, clean = false;
+    uint32_t equipped = 0;      // item bits seen on X / Y since the start
+    std::vector<uint8_t> was;   // each rule's flag bits, any of them set, at the start
+};
+static struct {
+    char level[32], came_from[32];  // came_from: the level before this one
+    int c, r, hp;
+    bool flags_ready;
+    Attempt room;
+    std::vector<Attempt> area;  // per whole-area rule
+    std::vector<uint8_t> prev;
+} live;
+static bool live_on(const achievements::Rule &r, const uint8_t *save) {
+    return (save[r.offset] & r.mask) == r.mask && (!r.alt_mask || (save[r.alt_offset] & r.alt_mask) == r.alt_mask);
+}
+static void live_start(Attempt &a, const uint8_t *save) {
+    const auto &rules = achievements::catalog();
+    a.clean = true, a.equipped = 0;
+    a.was.assign(rules.size(), 0);
+    for (size_t i = 0; i < rules.size(); ++i)
+        if (rules[i].mode == achievements::Rule::Live)
+            a.was[i] = (save[rules[i].offset] & rules[i].mask) ||
+                       (rules[i].alt_mask && (save[rules[i].alt_offset] & rules[i].alt_mask));
+}
+// "Level", "Level:room,room" or "Level<From" entries joined by '|'; a room is named as in its file (Field_13O ->
+// 13O). "Level<From" is the level entered from level From: coming in any other way starts a spoiled attempt.
+// Returns the matching entry's From ("" when it has none), or nullptr when Link is outside the area.
+static const char *live_in_area(const char *spec, const char *lv, const char *room, char (&from)[32]) {
+    size_t ln = strlen(lv);
+    for (const char *p = spec; *p;) {
+        const char *end = strchr(p, '|');
+        if (!end) end = p + strlen(p);
+        const char *name_end = p;
+        while (name_end < end && *name_end != ':' && *name_end != '<') ++name_end;
+        if ((size_t)(name_end - p) == ln && !strncmp(p, lv, ln)) {
+            from[0] = 0;
+            if (name_end == end) return from;
+            if (*name_end == '<') {
+                size_t n = std::min<size_t>(end - name_end - 1, sizeof from - 1);
+                memcpy(from, name_end + 1, n), from[n] = 0;
+                return from;
+            }
+            for (const char *q = name_end + 1; q < end; q += 4)
+                if (room[0] && !strncmp(q, room, 3)) return from;
+        }
+        p = *end ? end + 1 : end;
+    }
+    return nullptr;
+}
+extern "C" void achievements_live_tick(uint64_t frame) {
+    const auto &rules = achievements::catalog();
+    if (live_paused.load() || !game_in_play() || rando_seed_dir()) {
+        ach_events_take();  // (nothing counts in a seed)
+        live.level[0] = live.came_from[0] = 0, live.flags_ready = false;
+        for (auto &a : live.area) a.in = false;
+        return;
+    }
+    const uint8_t *save = (const uint8_t *)(uintptr_t)GA(LIVE_SAVE);
+    uint64_t ps = LD64(GA(PLAYER_STATUS_PTR));
+    const char *lv = ps ? (const char *)(uintptr_t)ps : "";
+    uint64_t pc = doorjump_player(frame);
+    int hp = (int16_t)(save[0x5544] | save[0x5545] << 8);
+    bool log = getenv("LARECOMP_ACH_LIVE_LOG");
+    live.area.resize(rules.size());
+    if (pc) {
+        const float *pos = (const float *)(uintptr_t)(pc + 0x80);
+        int c = (int)floorf(pos[0] / 15.0f), r = (int)floorf(pos[2] / 12.0f);
+        char room[4] = "";
+        if (c >= 0 && c < 16 && r >= 0 && r < 16) snprintf(room, sizeof room, "%02d%c", r + 1, 'A' + c);
+        bool hurt = false;
+        if (strncmp(live.level, lv, sizeof live.level - 1) || c != live.c || r != live.r) {
+            if (strncmp(live.level, lv, sizeof live.level - 1)) strlcpy(live.came_from, live.level, sizeof live.came_from);
+            strlcpy(live.level, lv, sizeof live.level);
+            live.c = c, live.r = r;
+            live_start(live.room, save);
+            if (log) LOG("[achievements] live: f%llu %s cell %d,%d (%s) hp %d\n", (unsigned long long)frame, lv, c, r, room, hp);
+        } else if (hp < live.hp) {
+            hurt = true, live.room.clean = false;
+            if (log) LOG("[achievements] live: f%llu hurt (hp %d -> %d)\n", (unsigned long long)frame, live.hp, hp);
+        }
+        live.hp = hp;
+        uint32_t eq = 0;
+        for (uint8_t slot : {save[0x5562], save[0x5563]})  // X, Y: the item's bit in 0x5568, 0xFF empty
+            if (slot < 32) eq |= 1u << slot;
+        live.room.equipped |= eq;
+        for (size_t i = 0; i < rules.size(); ++i) {
+            if (rules[i].mode != achievements::Rule::Live || !rules[i].whole_level || !rules[i].level) continue;
+            Attempt &a = live.area[i];
+            char from[32];
+            const char *entry = live_in_area(rules[i].level, lv, room, from);
+            bool in = entry != nullptr;
+            if (in && !a.in) {
+                live_start(a, save);
+                if (from[0] && strcmp(from, live.came_from)) a.clean = false;  // (came in another way)
+                if (log) LOG("[achievements] live: f%llu %s attempt starts%s\n", (unsigned long long)frame, rules[i].id,
+                             a.clean ? "" : " spoiled");
+            }
+            a.in = in;
+            if (in) a.equipped |= eq, a.clean &= !hurt;
+        }
+    }
+    if (log) {  // (test: the file's death count, 0x5384)
+        static int deaths = -1;
+        int d = save[0x5384] | save[0x5385] << 8;
+        if (d != deaths) LOG("[achievements] live: f%llu deaths %d\n", (unsigned long long)frame, d), deaths = d;
+    }
+    live.prev.resize(rules.size());
+    for (size_t i = 0; i < rules.size(); ++i) {
+        const auto &rule = rules[i];
+        if (rule.mode != achievements::Rule::Live) continue;
+        uint8_t on = live_on(rule, save);
+        const Attempt &a = rule.whole_level ? live.area[i] : live.room;
+        bool here = rule.whole_level ? a.in : rule.level && !strcmp(lv, rule.level);
+        bool met = live.flags_ready && on && !(live.prev[i] & 1) && pc && here && (a.clean || !rule.unhurt) &&
+                   !(a.equipped & rule.no_equip) && !(rule.fresh && a.was[i]) &&
+                   !(rule.unless_mask && (save[rule.unless_offset] & rule.unless_mask));
+        if (met) {
+            std::lock_guard<std::mutex> lock(live_lock);
+            live_met.push_back(i);
+        } else if (log && live.flags_ready && (save[rule.offset] & rule.mask) && !(live.prev[i] & 2)) {
+            LOG("[achievements] live: f%llu %s flag on, not earned (in %s, here %d, all bits %d, clean %d, equipped %x, "
+                "was %d)\n", (unsigned long long)frame, rule.id, lv, here, on, a.clean, a.equipped,
+                a.was.empty() ? -1 : a.was[i]);
+        }
+        live.prev[i] = on | ((save[rule.offset] & rule.mask) ? 2 : 0);
+    }
+    live.flags_ready = true;
+    if (uint64_t ev = ach_events_take()) {
+        std::lock_guard<std::mutex> lock(live_lock);
+        for (size_t i = 0; i < rules.size(); ++i)
+            if (rules[i].mode == achievements::Rule::Event && (ev >> rules[i].offset & 1)) live_met.push_back(i);
+    }
+}
+
 RT_ON_RESET(achievements_reset) {
     tracker.hold_import(false);  // (a load follows: the import may run)
     tracker.baseline(); pending.clear(); elapsed = clock_prev = next_sample = 0;
@@ -59,15 +208,51 @@ static void open_history() {
 }
 
 // The popup's timeline (seconds): fade and badge in, widen, read, narrow, fade out.
-static const float T_BADGE = .25f, T_WIDEN = .6f, T_TEXT = .85f, T_NARROW = 3.4f, T_FADE = 3.75f, T_END = 4.1f;
+static const float T_BADGE = .25f, T_WIDEN = .6f, T_TEXT = .85f, T_NARROW = 5.4f, T_FADE = 5.75f, T_END = 6.1f;
 
+extern "C" uint64_t rando_ach_take(void);  // (rows met in a seed: runtime/hle/rando_ach.c)
+// The Trophies: a Set rule is earned once every rule of its section (offset; 99: all but the Trophies) is
+static void award_sets() {
+    const auto &rules = achievements::catalog();
+    for (size_t i = 0; i < rules.size(); ++i) {
+        const auto &t = rules[i];
+        if (t.mode != achievements::Rule::Set || tracker.unlocked(i)) continue;
+        size_t want = 0, have = 0;
+        for (size_t j = 0; j < rules.size(); ++j) {
+            const auto &r = rules[j];
+            if (r.mode == achievements::Rule::Set || r.section == achievements::Section::Trophies) continue;
+            if (t.offset != 99 && (unsigned)r.section != t.offset) continue;
+            ++want, have += tracker.unlocked(j);
+        }
+        if (want && have == want && tracker.award(i)) {
+            pending.push_back(i);
+            LOG("[achievements] unlocked %s\n", t.id);
+        }
+    }
+}
 extern "C" bool achievements_overlay_wanted(bool menu_open, bool kbd) {
     double now = now_s(), dt = clock_prev ? now - clock_prev : 0;
     clock_prev = now;
     // The first set describes the vanilla game's collection totals.
-    if (rando_seed_dir()) {
-        tracker.baseline(); pending.clear(); elapsed = 0;
-        return false;
+    live_paused = menu_open || !game_in_play() || rando_seed_dir();
+    if (rando_seed_dir()) {  // (a seed: only the Randomizer rules count, met in rando_ach.c)
+        tracker.baseline();
+        open_history();
+        if (uint64_t rows = rando_ach_take()) {
+            const auto &rules = achievements::catalog();
+            for (size_t i = 0; i < rules.size(); ++i)
+                if (rules[i].mode == achievements::Rule::Rando && rules[i].offset >= 1 && rules[i].offset <= 64 &&
+                    (rows >> (rules[i].offset - 1) & 1) && tracker.award(i)) {
+                    pending.push_back(i);
+                    LOG("[achievements] unlocked %s\n", rules[i].id);
+                }
+            award_sets();
+        }
+        if (!g_settings.achievement_popups) { pending.clear(); elapsed = 0; return false; }
+        if (menu_open || kbd || pending.empty()) return false;
+        elapsed += std::min(dt, .1);
+        if (elapsed >= T_END) { pending.pop_front(); elapsed = 0; }
+        return !pending.empty();
     }
     if (!game_in_play()) {
         tracker.hold_import(false);  // (the next save loaded may be imported)
@@ -103,6 +288,17 @@ extern "C" bool achievements_overlay_wanted(bool menu_open, bool kbd) {
             pending.push_back(id);
             LOG("[achievements] unlocked %s\n", achievements::catalog()[id].id);
         }
+        std::vector<size_t> met;
+        {
+            std::lock_guard<std::mutex> lock(live_lock);
+            met.swap(live_met);
+        }
+        for (size_t id : met)
+            if (tracker.award(id)) {
+                pending.push_back(id);
+                LOG("[achievements] unlocked %s\n", achievements::catalog()[id].id);
+            }
+        award_sets();
         if (tracker.error() != last_error) {
             last_error = tracker.error();
             if (!last_error.empty()) LOG("[achievements] %s\n", last_error.c_str());
@@ -255,7 +451,7 @@ extern "C" void achievements_overlay_draw(ImVec2 display, ImFont *font, float sc
                  : 1-ease((t-T_NARROW)/(T_FADE-T_NARROW));
     float w = diameter + (full-diameter)*expand;
     float alpha = t < .2f ? ease(t/.2f) : t < T_FADE ? 1 : 1-ease((t-T_FADE)/(T_END-T_FADE));
-    float x=(display.x-w)*.5f, y=display.y-124*u;
+    float x=(display.x-w)*.5f, y=44*u;  // (the top middle, between the hearts and the item buttons)
     // In the menu's theme, as the rest of our UI.
     const PlasticTheme &th = plastic_theme();
     auto fade = [&](ImU32 c, float a = 1.f) {
@@ -294,8 +490,8 @@ extern "C" void achievements_clear_all(void) {
     else LOG("[achievements] reset failed: %s\n", tracker.error().c_str());
 }
 
-// The page: category tabs at the top (Story / Collection / Challenge / Misc; L / R or Q / E switch them), the total, then one card per
-// achievement. Every card takes the controller's cursor, so Up / Down walk the list and the page scrolls with it.
+// The page: tabs at the top (Recent, then the categories Story / Collection / Challenge / Misc / Missable / Randomizer / Trophies; L / R or
+// Q / E switch them), the share unlocked, then one card per achievement. Recent lists the earned ones, newest first. Every card takes the controller's cursor, so Up / Down walk the list and the page scrolls with it.
 extern "C" void achievements_menu_draw(void) {
     open_history();
     const auto &rules = achievements::catalog();
@@ -304,10 +500,10 @@ extern "C" void achievements_menu_draw(void) {
     unsigned total = (unsigned)rules.size(), earned = 0;
     for (size_t i = 0; i < rules.size(); ++i) earned += tracker.unlocked(i);
 
-    constexpr int N_FILTERS = (int)achievements::Section::Count;
-    static const char *names[] = {LN("Story"), LN("Collection"), LN("Challenge"), LN("Misc")};
-    static_assert(sizeof names / sizeof *names == N_FILTERS, "a name for every category");
-    static int filter = 0;
+    constexpr int N_FILTERS = 1 + (int)achievements::Section::Count;  // (Recent, then the categories)
+    static const char *names[] = {LN("Recent"), LN("Story"), LN("Collection"), LN("Challenge"), LN("Misc"), LN("Missable"), LN("Randomizer"), LN("Trophies")};
+    static_assert(sizeof names / sizeof *names == N_FILTERS, "a name for every tab");
+    static int filter = getenv("LARECOMP_ACH_TAB") ? atoi(getenv("LARECOMP_ACH_TAB")) : 0;  // (tests: the tab to open on)
     static int drawn_frame = -10;
     bool opened = ImGui::GetFrameCount() - drawn_frame > 1;  // (the page just came up: the cursor onto the tabs)
     drawn_frame = ImGui::GetFrameCount();
@@ -371,13 +567,33 @@ extern "C" void achievements_menu_draw(void) {
         show_progress = save[0] == 14 && (save[0x5388] || save[0x5389]);
     }
 
+    // A note on rows the file (or the seed) in play can no longer earn: Untouchable after a hit, A Dream Come True after
+    // a death, the raccoon once the witch has made powder or a Sleepy Toadstool is held (or he was already rescued),
+    // and in a seed the Randomizer rows it has lost (the Save Editor or a cheat, the Hint Sheet, the tracker)
+    uint64_t seed_out = rando_seed_dir() && game_in_play() ? rando_ach_ruled_out() : 0;
+    auto ruled_out = [&](const achievements::Rule &r) -> const char * {
+        if (r.mode == achievements::Rule::Rando)
+            return seed_out >> (r.offset - 1) & 1 ? L("Not possible in this seed") : nullptr;
+        if (!show_progress) return nullptr;
+        bool out = false;
+        if (r.mode == achievements::Rule::Deathless) out = save[0x5384] || save[0x5385];
+        else if (!strcmp(r.id, "LA-154")) out = nohit_file_ruled_out();
+        else if (!strcmp(r.id, "LA-150"))
+            out = (save[0x5DC0 + 210 / 8] >> (210 % 8) & 1) || (save[0x5DC0 + 319 / 8] >> (319 % 8) & 1) ||
+                  (save[0x5568 + 1] >> 7 & 1);
+        return out ? L("Not possible on this save") : nullptr;
+    };
+
     if (previous_filter != filter) ImGui::SetNextWindowScroll(ImVec2(0, 0));
     if (ImGui::BeginChild("##achievement_list", ImVec2(0, 0), ImGuiChildFlags_NavFlattened)) {
         float w = ImGui::GetContentRegionAvail().x, cpad = 14 * scale, badge = 2.2f * fs;
         float tx = cpad + badge + 14 * scale, text_w = w - tx - cpad - 8 * scale, dfs = fs * .8f;
         ImDrawList *ldl = ImGui::GetWindowDrawList();
-        for (size_t i = 0; i < rules.size(); ++i) {
-            if ((int)rules[i].section != filter) continue;
+        std::vector<size_t> shown;
+        if (filter == 0) shown = tracker.recent();
+        else for (size_t i = 0; i < rules.size(); ++i) if ((int)rules[i].section == filter - 1) shown.push_back(i);
+        if (shown.empty()) ImGui::TextColored(plastic_col(pt.text_dim), "%s", L("Nothing earned yet."));
+        for (size_t i : shown) {
             bool unlocked = tracker.unlocked(i);
             const auto &rule = rules[i];
             bool hidden = !unlocked && !strcmp(rule.id, "LA-080");
@@ -390,8 +606,10 @@ extern "C" void achievements_menu_draw(void) {
                  rule.mode == achievements::Rule::AtLeast || rule.mode == achievements::Rule::Dungeons))
                 snprintf(count, sizeof count, "%u / %u", std::min(achievements::progress(rule, save.data()), rule.target),
                          rule.target);
+            const char *note = unlocked || hidden ? nullptr : ruled_out(rule);
             float dh = *desc ? ImGui::GetFont()->CalcTextSizeA(dfs, FLT_MAX, text_w, desc).y : 0;
-            float h = std::max(badge + 2 * cpad, cpad * 2 + fs * 1.15f + dh + (*count ? dfs * 1.2f : 0));
+            float h = std::max(badge + 2 * cpad,
+                               cpad * 2 + fs * 1.15f + dh + (*count ? dfs * 1.2f : 0) + (note ? dfs * 1.2f : 0));
 
             ImVec2 p = ImGui::GetCursorScreenPos();
             ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
@@ -419,7 +637,8 @@ extern "C" void achievements_menu_draw(void) {
             }
             y += fs * 1.15f;
             if (*desc) ldl->AddText(ImGui::GetFont(), dfs, ImVec2(p.x + tx, y), dim, desc, NULL, text_w), y += dh;
-            if (*count) ldl->AddText(ImGui::GetFont(), dfs, ImVec2(p.x + tx, y + dfs * .2f), dim, count);
+            if (*count) ldl->AddText(ImGui::GetFont(), dfs, ImVec2(p.x + tx, y + dfs * .2f), dim, count), y += dfs * 1.2f;
+            if (note) ldl->AddText(ImGui::GetFont(), dfs, ImVec2(p.x + tx, y + dfs * .2f), sel ? pt.text_sel : pt.warn, note);
             ImGui::Dummy(ImVec2(0, 2 * scale));
         }
     }

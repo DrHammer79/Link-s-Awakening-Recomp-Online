@@ -17,6 +17,7 @@
 #include "../renderer.h"
 #include "../texpatch.h"
 #include "../output_scale.h"
+#include "../../sharp_text.h"
 
 // ================================================================== formats
 typedef struct { VkFormat vf; uint8_t expand_rgb, alpha_one; } VkFmt;
@@ -189,6 +190,14 @@ static float g_al_x = 1, g_al_y = 1;   // the allocation scale: the size of scal
 void renderer_get_scale(float *sx, float *sy) { *sx = g_rs_x; *sy = g_rs_y; }
 void renderer_set_scale(float sx, float sy) { g_rs_x = sx; g_rs_y = sy; }
 void renderer_set_alloc_scale(float ax, float ay) { g_al_x = ax; g_al_y = ay; }
+// Sharp UI: presented images at the window's size while the game image is enlarged (metal.m renderer_set_out_scale)
+static float g_out_x, g_out_y;
+void renderer_set_out_scale(float ox, float oy) { g_out_x = ox; g_out_y = oy; }
+static bool tex_out(const TexBackend *b) { return b->scalable && b->presented && !b->shadow && !b->ao && !b->pane && g_out_x > 0; }
+bool renderer_texture_out(NvnTexture *t) {
+    TexBackend *b = t ? (TexBackend *)t->backend : NULL;
+    return b && b->out;
+}
 // The tap scale of the ambient occlusion's own blurs: see metal.m renderer_ao_blur_scale.
 float renderer_ao_blur_scale(NvnTexture *t) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
@@ -223,10 +232,38 @@ static bool tex_scalable(const NvnTexture *t) {
     float a = (float)t->width / (float)t->height;
     return a > 1.74f && a < 1.81f;  // 16:9 (1920x1080 and its fractions, 704x396, 60x33...)
 }
+// ---- sharp text (runtime/sharp_text.h)
+// The scale the UI reaches the window at, relative to 1920x1080.
+static float ui_scale(void) {
+    float s = fminf(g_al_x, g_al_y), o = g_out_x > 0 ? fminf(g_out_x, g_out_y) : 0;
+    return s > o ? s : o;
+}
+// A pane that the game draws into a texture of its own first: one texel per layout unit (1280x720), so the text was
+// drawn small and then enlarged, 3x at 4K. One texel per pixel of the window instead, above 1080p. (The blur of its
+// shadow reads a copy at the game's size: exec.c pane_small.)
+static float pane_scale(void) { return fminf(1.5f * ui_scale(), 6); }
+static bool tex_pane(const NvnTexture *t) { return t->pane && ui_scale() > 1.01f; }
+// The glyph sheet at twice the size: from 1.5x (1620 lines) on. Dialogue text is as large as its glyphs in the game's
+// sheet at 1440p, and there the smallest text would be under half the size of the second sheet's (linear filtering then
+// skips texels).
+static bool g_glyphs_failed;  // out of memory once: the game's own sheet from then on
+static bool tex_glyphs(const NvnTexture *t) {
+    return !g_glyphs_failed && sharp_text_is_sheet(t->addr, t->width, t->height) && t->target == 1 && t->levels <= 1 && t->layout.fmt &&
+           t->layout.fmt->bpb == 1 && ui_scale() >= 1.5f;
+}
+
 // The scale a scalable texture is allocated and drawn at: the ambient occlusion's own, else the frame's
 // (the AO: uniform, by the height's)
-static float tex_alloc_x(const TexBackend *b) { if (b->shadow) return output_scale_shadow(); return b->ao ? output_scale_ao(g_al_y) : g_al_x; }
-static float tex_alloc_y(const TexBackend *b) { if (b->shadow) return output_scale_shadow(); return b->ao ? output_scale_ao(g_al_y) : g_al_y; }
+static float tex_alloc_x(const TexBackend *b) {
+    if (b->shadow) return output_scale_shadow();
+    if (b->pane) return pane_scale();
+    return tex_out(b) ? g_out_x : b->ao ? output_scale_ao(g_al_y) : g_al_x;
+}
+static float tex_alloc_y(const TexBackend *b) {
+    if (b->shadow) return output_scale_shadow();
+    if (b->pane) return pane_scale();
+    return tex_out(b) ? g_out_y : b->ao ? output_scale_ao(g_al_y) : g_al_y;
+}
 
 bool renderer_texture_first_write(NvnTexture *t) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
@@ -252,7 +289,7 @@ bool renderer_texture_frame_fresh(NvnTexture *t) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
     extern uint64_t renderer_exec_frame(void);
     uint64_t total_frames = renderer_exec_frame();  // (the frame being translated)
-    if (!b || !b->scalable || b->shadow || b->frame_cleared == total_frames + 1) return false;
+    if (!b || !b->scalable || b->shadow || b->pane || b->frame_cleared == total_frames + 1) return false;
     // LARECOMP_NO_FRAME_CLEAR skips the clear only while the contents cover the whole target: below 1x a frame draws
     // into part of it, and the rest would show what an earlier frame left there (issue #205: the upper part flickered)
     // (Dynamic: the contents cover the whole target only at the factor 1 - its render scale is the allocation's)
@@ -266,7 +303,7 @@ bool renderer_texture_level_fresh(NvnTexture *t) {
     static int keep = -1;
     if (keep < 0) keep = getenv("LARECOMP_KEEP_TARGETS") != NULL;
     if (!b || keep || b->level_gen == g_level_gen) return false;
-    if (!b->scalable || b->shadow) { b->level_gen = g_level_gen; return false; }
+    if (!b->scalable || b->shadow || b->pane) { b->level_gen = g_level_gen; return false; }
     bool fresh = b->level_gen != 0;
     b->level_gen = g_level_gen;
     return fresh;
@@ -379,16 +416,21 @@ static void tex_count(TexBackend *b, int d) {
 
 static void create_image(NvnTexture *t, TexBackend *b) {
     VkFmt mf = fmt_of(t->format);
+    b->out = tex_out(b);
     b->ax = b->scalable ? tex_alloc_x(b) : 1;
     b->ay = b->scalable ? tex_alloc_y(b) : 1;
-    b->sx = b->scalable ? (b->ao || b->shadow ? b->ax : g_rs_x) : 1;
-    b->sy = b->scalable ? (b->ao || b->shadow ? b->ay : g_rs_y) : 1;
+    b->sx = b->scalable ? (b->ao || b->shadow || b->pane || b->out ? b->ax : g_rs_x) : 1;
+    b->sy = b->scalable ? (b->ao || b->shadow || b->pane || b->out ? b->ay : g_rs_y) : 1;
     uint32_t tw = t->width ? t->width : 1, th = t->height ? t->height : 1;
     if (b->scalable) {
         tw = (uint32_t)lroundf(tw * b->ax); th = (uint32_t)lroundf(th * b->ay);
         if (tw < 1) tw = 1;
         if (th < 1) th = 1;
     }
+    if (b->glyphs) { tw *= SHARP_TEXT_SCALE; th *= SHARP_TEXT_SCALE; }
+    static int ntext;
+    if ((b->glyphs || b->pane) && ntext++ < 40)
+        LOG("[text] %s %ux%u drawn at %ux%u\n", b->glyphs ? "glyph sheet" : "pane", t->width, t->height, tw, th);
     VkImageType type = VK_IMAGE_TYPE_2D;
     uint32_t layers = 1, depth = 1;
     switch (t->target) {
@@ -460,7 +502,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         if (b->nview_fmt == 1) flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
         else fl.viewFormatCount = 2, fl.pViewFormats = b->view_fmt;
     }
-    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = fl.viewFormatCount ? &fl : NULL,
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = fl.viewFormatCount && g_vk.format_list ? &fl : NULL,
                             .flags = flags, .imageType = type, .format = vf,
                             .extent = {tw, th, depth}, .mipLevels = levels, .arrayLayers = layers,
                             .samples = (VkSampleCountFlagBits)samples, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
@@ -571,17 +613,33 @@ static void live_remove(TexBackend *b) {
 static TexBackend *tex_backend(NvnTexture *t) {
     TexBackend *b = t->backend;
     if (b) {
-        if (b->scalable && (b->ax != tex_alloc_x(b) || b->ay != tex_alloc_y(b))) {  // output resolution changed: reallocate
+        if (b->scalable && (b->ax != tex_alloc_x(b) || b->ay != tex_alloc_y(b) || b->out != tex_out(b))) {  // output resolution changed: reallocate
             destroy_image(b);
+            create_image(t, b);
+        }
+        // (the output's size changed, or the game drew its first glyph)
+        if (t->pane && b->pane != tex_pane(t)) {
+            destroy_image(b);
+            b->pane = !b->pane;
+            b->scalable = b->pane || tex_scalable(t);
+            b->ao = b->scalable && !b->shadow && !b->pane && tex_ao(t);
+            create_image(t, b);
+        } else if (b->glyphs != tex_glyphs(t)) {
+            destroy_image(b);
+            b->glyphs = !b->glyphs;
+            b->glyphs_seen = 0;
+            b->uploaded = false;
             create_image(t, b);
         }
         return b;
     }
     vk_collect_dead();
     b = calloc(1, sizeof *b);
-    b->scalable = tex_scalable(t);
+    b->pane = tex_pane(t);
+    b->scalable = b->pane || tex_scalable(t);
     b->shadow = tex_shadow(t);
-    b->ao = b->scalable && !b->shadow && tex_ao(t);
+    b->ao = b->scalable && !b->shadow && !b->pane && tex_ao(t);
+    b->glyphs = !b->scalable && tex_glyphs(t);
     create_image(t, b);
     t->backend = b;
     live_add(t, b);
@@ -590,6 +648,8 @@ static TexBackend *tex_backend(NvnTexture *t) {
 
 void backend_texture_destroyed(NvnTexture *t) {
     TexBackend *b = t->backend;
+    extern void vk_sharp_ui_forget(NvnTexture *t);
+    vk_sharp_ui_forget(t);  // (exec.c: sharp UI's pending cut)
     extern void interp_texture_destroyed(void);
     interp_texture_destroyed();  // (frame interpolation: a texture the frame may have drawn with went away)
     if (b) {
@@ -795,9 +855,31 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     }
 }
 
+// The glyph sheet at twice the size: the glyphs that changed.
+static void upload_glyph_rect(void *ctx, const uint8_t *pixels, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    TexBackend *b = ctx;
+    if (x + w > b->width || y + h > b->height) return;
+    VkSpan s = vk_transient_copy(pixels, (uint64_t)w * h, 16);
+    VkBufferImageCopy rg = {.bufferOffset = s.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                            .imageOffset = {(int32_t)x, (int32_t)y, 0}, .imageExtent = {w, h, 1}};
+    VkCommandBuffer cb = vk_upload_cmd();
+    vk_dl_note_upload((void *)b->image, w, h, 0);
+    rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+}
+static bool upload_glyphs(TexBackend *b) {
+    if (b->glyphs_seen && g_interp_replaying) return true;
+    return sharp_text_update(&b->glyphs_seen, upload_glyph_rect, b);
+}
+
 TexBackend *vk_tex(NvnTexture *t, bool for_render) {
     TexBackend *b = tex_backend(t);
     if (b->pending_rgba) upload_pending(b);
+    if (!for_render && b->glyphs) {
+        if (upload_glyphs(b)) return b;
+        LOG("[text] out of memory for the glyph sheet at twice the size\n");
+        g_glyphs_failed = true;
+        b = tex_backend(t);
+    }
     if (for_render) b->gpu_owned = true;
     else if (!b->gpu_owned) {
         extern uint64_t prof_up_ns;
@@ -812,7 +894,7 @@ TexBackend *vk_tex(NvnTexture *t, bool for_render) {
 void renderer_mark_gpu_owned(NvnTexture *t) {
     TexBackend *b = tex_backend(t);
     b->gpu_owned = true;
-    if (b->scalable && !b->ao && !b->shadow) { b->sx = g_rs_x; b->sy = g_rs_y; }
+    if (b->scalable && !b->ao && !b->shadow && !b->pane && !b->out) { b->sx = g_rs_x; b->sy = g_rs_y; }
 }
 bool renderer_is_gpu_owned(NvnTexture *t) { return tex_backend(t)->gpu_owned; }
 void backend_pool_written(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
@@ -1093,9 +1175,12 @@ bool vk_format_depth_compare(VkFormat f) {
     static int n;
     for (int i = 0; i < n; i++) if (fs[i] == f) return ok[i];
     VkFormatProperties3 p3 = {.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3};
-    VkFormatProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &p3};
+    bool v13 = g_vk.api >= VK_API_VERSION_1_3;
+    VkFormatProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = v13 ? &p3 : NULL};
     vkGetPhysicalDeviceFormatProperties2(g_vk.phys, f, &p2);
-    bool r = (p3.optimalTilingFeatures & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT) != 0;
+    // (below 1.3 there is no such bit: a depth format that can be sampled can be compared)
+    bool r = v13 ? (p3.optimalTilingFeatures & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT) != 0
+                 : (p2.formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
     if (n < 16) { fs[n] = f; ok[n++] = r; }
     return r;
 }

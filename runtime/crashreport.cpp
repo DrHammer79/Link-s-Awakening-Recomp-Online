@@ -15,6 +15,7 @@
 //                                 the whole path: segv (a bad write), abort (abort()), fatal (the runtime's FATAL)
 #include "crashreport.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,7 @@ extern "C" {
 #endif
 #ifdef __APPLE__
 #include <sys/param.h>
+#include <mach/mach.h>
 #endif
 #ifndef O_BINARY
 #define O_BINARY 0
@@ -62,9 +64,12 @@ extern "C" const char *rt_data_root(void);      // runtime/paths.h
 extern "C" const char *plat_log_path(void);     // runtime/platform/<os>.c: lasrecomp.log ("" when none)
 extern "C" void rt_fatal_trace(void);
 
+static const char *g_env_scrub = "not run";  // crashreport_move_env's path, for the log (crashreport_init)
+static size_t g_env_cleared;                 // (strings, or the block's bytes)
 static bool g_ready;                  // built in, a DSN and crashpad_handler: the question and the Settings row show
 static bool g_on;                     // sentry_init succeeded: only once the player said yes (user 2026-12-06 - with no
                                       // or no answer crashpad never runs, so no crash dump is ever written)
+static volatile bool g_started;       // guest threads have run
 static char g_dsn[300], g_handler[1100], g_db[1100];
 static char g_log[1100];              // the log the report copies
 static char g_copy[1100];             // the copy (in the database folder): the report's attachment
@@ -189,6 +194,9 @@ static bool start(void) {
 
 void crashreport_init(void) {
     if (g_ready) return;
+#ifndef _WIN32
+    fprintf(stderr, "[crashreport] environment off the stack: %s (%zu)\n", g_env_scrub, g_env_cleared);
+#endif
     const char *en = getenv("LARECOMP_SENTRY_ENABLED");
     if (en && *en && !truthy(en)) { fprintf(stderr, "[crashreport] off (LARECOMP_SENTRY_ENABLED)\n"); return; }
     const char *dsn = getenv("LARECOMP_SENTRY_DSN");
@@ -235,14 +243,49 @@ void crashreport_shutdown(void) {
 
 bool crashreport_available(void) { return g_ready; }
 
-// Yes: crashpad starts now. No: nothing more is sent; crashpad (already running from a yes earlier this session) stays
-// until the game quits, with the consent taken back - stopping it under the handlers chained to it isn't safe - and
-// doesn't start next time.
+bool crashreport_active(void) { return g_on && g_settings.crash_reports > 0; }
+void crashreport_game_started(void) { g_started = true; }
+
+#ifdef __APPLE__
+// macOS: crashpad gets crashes from the kernel, on these ports, not from our handlers. Taken off with the player's no
+// (else it goes on writing dumps until the game quits), back on with a yes.
+static void crash_ports(bool on) {
+    static exception_mask_t masks[EXC_TYPES_COUNT];
+    static mach_port_t ports[EXC_TYPES_COUNT];
+    static exception_behavior_t behaviors[EXC_TYPES_COUNT];
+    static thread_state_flavor_t flavors[EXC_TYPES_COUNT];
+    static mach_msg_type_number_t n;
+    static bool off;
+    if (on != off) return;
+    if (!on) {
+        n = EXC_TYPES_COUNT;
+        if (task_swap_exception_ports(mach_task_self(), EXC_MASK_CRASH | EXC_MASK_RESOURCE | EXC_MASK_GUARD, MACH_PORT_NULL,
+                                      EXCEPTION_DEFAULT, THREAD_STATE_NONE, masks, &n, ports, behaviors, flavors) != KERN_SUCCESS)
+            return;
+    } else
+        for (mach_msg_type_number_t i = 0; i < n; i++)
+            task_set_exception_ports(mach_task_self(), masks[i], ports[i], behaviors[i], flavors[i]);
+    off = !on;
+}
+#endif
+
+// Yes: crashpad starts now (Linux with the game running: at the next start). No: nothing more is sent; crashpad
+// (already running from a yes earlier this session) stays until the game quits, our handlers hand it no crash and the
+// consent is taken back - stopping it under the handlers chained to it isn't safe - and doesn't start next time.
 void crashreport_set(bool on) {
     g_settings.crash_reports = on ? 1 : 0;
     settings_save();
     if (!g_ready) return;
-    if (on) start();
+#ifdef __APPLE__
+    if (g_on) crash_ports(on);
+#endif
+    if (on && g_on) sentry_user_consent_give();  // (yes again after a no)
+#ifdef __linux__
+    // crashpad's SIGSEGV handler is on top of ours until start() puts ours back: a page-tracking fault of the
+    // running game in between would count as a crash
+    else if (on && g_started) fprintf(stderr, "[crashreport] sending from the next start\n");
+#endif
+    else if (on) start();
     else if (g_on) sentry_user_consent_revoke();
     fprintf(stderr, "[crashreport] crash reports: %s\n", on ? "yes" : "no");
 }
@@ -272,7 +315,7 @@ static void copy_scrubbed(int in, int out, long long from, long long to) {
         if (n > 0) left -= n;
         size_t len = keep + (n > 0 ? (size_t)n : 0);
         // a match may start below `limit` only (the rest waits for the next read, unless this was the last)
-        size_t limit = last ? len : (longest && len >= longest ? len - (longest - 1) : 0);
+        size_t limit = last ? len : !longest ? len : len >= longest ? len - (longest - 1) : 0;
         size_t done = 0, i = 0;
         while (i < limit) {
             size_t hit = 0;
@@ -312,13 +355,115 @@ void crashreport_on_crash(void) {
     close(in);
 }
 
+#ifndef _WIN32
+#ifndef __APPLE__
+#include <sys/auxv.h>
+#endif
+extern char **environ;
+// macOS and Linux start a program with its environment's strings at the top of the main thread's stack, and the
+// minidump holds that stack whole: every variable of the shell the game was started from went into a report, tokens
+// included (seen in a test dump). From here on getenv() reads heap copies, which the minidump doesn't hold, and the
+// strings on the stack are cleared. First in main(), before anything keeps a getenv() pointer.
+//
+// Which strings: not just the ones environ names. A library injected before main() (DYLD_INSERT_LIBRARIES,
+// LD_PRELOAD) may have put in its own with putenv / setenv: a read-only literal or libc's heap (clearing a putenv
+// literal faulted, SIGBUS), and the stack string of a variable it replaced is then named by nothing (envp, main()'s
+// own array, is environ until a variable is added: it changes too - seen on macOS). So the whole block: the kernel
+// writes the environment's strings one after another right after the arguments' (argv), and the next strings after
+// them are macOS's apple[] ones / Linux's program path (AT_EXECFN). Cleared only when every string envp still has
+// on the stack lies in that block; otherwise those strings alone.
+static bool main_stack(uintptr_t *lo, uintptr_t *hi) {
+#ifdef __APPLE__
+    *hi = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    *lo = *hi - pthread_get_stacksize_np(pthread_self());
+    return *hi > *lo;
+#else
+    pthread_attr_t a;
+    void *addr;
+    size_t size;
+    if (pthread_getattr_np(pthread_self(), &a)) return false;
+    bool ok = !pthread_attr_getstack(&a, &addr, &size);
+    pthread_attr_destroy(&a);
+    *lo = (uintptr_t)addr, *hi = *lo + size;
+    if (!ok || !size) return false;
+    // glibc gives the main thread's top as the page above __libc_stack_end (argc's place), not the stack mapping's
+    // end: the kernel's strings above it can lie past that page (some launches on the Linux VM: then none counted
+    // as on the stack). The last string the kernel writes there, the program path (AT_EXECFN), ends the block.
+    // (measured from that reported top, not the bottom: with a large or unlimited stack limit the bottom is far away)
+    uintptr_t fn = (uintptr_t)getauxval(AT_EXECFN);
+    if (fn >= *hi && fn - *hi < (64u << 20)) {
+        uintptr_t end = fn + strlen((const char *)fn) + 1;
+        if (end > *hi) *hi = end;
+    }
+    return true;
+#endif
+}
+void crashreport_move_env(int argc, char **argv, char **envp, char **apple) {
+    size_t n = 0;
+    while (environ[n]) n++;
+    char **e = (char **)malloc((n + 1) * sizeof *e);
+    if (!e) return;
+    for (size_t i = 0; i < n; i++)
+        if (!(e[i] = strdup(environ[i]))) return;  // (out of memory at startup: left as it was)
+    e[n] = NULL;
+    environ = e;
+    if (!envp) { g_env_scrub = "nothing (no envp)"; return; }
+    uintptr_t lo = 0, hi = 0;
+    bool bounds = main_stack(&lo, &hi);
+    auto on_stack = [&](const char *p) { return bounds && (uintptr_t)p >= lo && (uintptr_t)p < hi; };
+    // the block: from the end of the last argument to the next string the kernel wrote after the environment's
+    uintptr_t from = 0, to = 0;
+    if (argc > 0 && argv && on_stack(argv[argc - 1])) from = (uintptr_t)argv[argc - 1] + strlen(argv[argc - 1]) + 1;
+#ifdef __APPLE__
+    for (size_t i = 0; apple && apple[i]; i++)
+        if (on_stack(apple[i]) && (uintptr_t)apple[i] >= from && (!to || (uintptr_t)apple[i] < to)) to = (uintptr_t)apple[i];
+#else
+    (void)apple;
+    to = (uintptr_t)getauxval(AT_EXECFN);
+#endif
+    bool block = from && to > from && to <= hi && to - from < (8u << 20);
+    size_t named = 0;
+    for (size_t i = 0; envp[i]; i++) {
+        if (!on_stack(envp[i])) continue;
+        named++;
+        uintptr_t s = (uintptr_t)envp[i], end = s + strlen(envp[i]) + 1;
+        if (s < from || end > to) block = false;
+    }
+    if (block) {
+        memset((void *)from, 0, to - from);
+        g_env_scrub = "block", g_env_cleared = to - from;
+    } else if (named) {
+        for (size_t i = 0; envp[i]; i++)
+            if (on_stack(envp[i])) memset(envp[i], 0, strlen(envp[i]));
+        g_env_scrub = "strings", g_env_cleared = named;
+    } else {
+        // no stack bounds (glibc reads them from /proc/self/maps) or none of envp's strings inside them (a split
+        // stack mapping, musl): on Linux the strings envp names above this function's frame - the stack grows down,
+        // and libraries and the heap lie below it. Not on macOS: the shared cache and malloc's large zones lie above
+        // the main stack there (a putenv literal would fault), and its stack bounds are always known.
+#ifndef __APPLE__
+        uintptr_t frame = (uintptr_t)__builtin_frame_address(0);
+        for (size_t i = 0; envp[i]; i++)
+            if ((uintptr_t)envp[i] > frame) memset(envp[i], 0, strlen(envp[i])), g_env_cleared++;
+#endif
+        g_env_scrub = g_env_cleared ? "strings above the frame" : "nothing";
+    }
+}
+#else
+void crashreport_move_env(int, char **, char **, char **) {}  // (Windows: crashpad leaves the environment block out, tools/build_sentry.sh)
+#endif
+
 #else  // built without crash reports
+
+void crashreport_move_env(int, char **, char **, char **) {}
 
 void crashreport_init(void) {}
 void crashreport_shutdown(void) {}
 bool crashreport_available(void) { return false; }
 void crashreport_set(bool on) { g_settings.crash_reports = on ? 1 : 0; settings_save(); }
 void crashreport_on_crash(void) {}
+bool crashreport_active(void) { return false; }
+void crashreport_game_started(void) {}
 
 #endif
 

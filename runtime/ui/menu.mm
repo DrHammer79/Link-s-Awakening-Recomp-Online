@@ -46,10 +46,12 @@ extern "C" {
 #include "../nvn/season.h"
 #include "../nvn/weather.h"
 }
+#include "../game_addresses.h"
 #include "../menu_sfx.h"
 #include "menu.h"
 void input_reset(void);
 void save_editor_draw(float scale);  // save_editor.mm
+extern "C" void ach_save_tampered(void);  // (runtime/hle/nohit.c: a seed's Randomizer achievements, or Untouchable)
 extern "C" int game_in_play(void);  // hle/warp.c
 void save_editor_on_open(void);
 void rando_tab_draw(float scale);
@@ -813,6 +815,17 @@ static void tab_display(void) {
     opt_preview("Aspect ratio", &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED,
                "Unlocked fills the window and shows more of the island on wide screens, up to ultrawide. Original keeps "
                "the game's 16:9 view with bars.");
+    {   // (issue #817: ultrawide monitors; phones and tablets had it at the edges always, now their default. Under
+        // Aspect ratio as its sub-row since it only acts with Unlocked; user 2026-12-11)
+        static const char *const pos[] = {LN("Centered"), LN("At edges")};
+        bool unl = g_settings.aspect == ASPECT_UNLOCKED;
+        opt_child_begin(unl);
+        if (!unl) opt_disable_next(), opt_needs_next("Aspect ratio", "Unlocked");
+        if (opt_choice("HUD", &g_settings.hud_pos, pos, 2, PLAT_TOUCH ? HUD_EDGES : HUD_CENTERED,
+                       "Where the hearts, items and rupees sit when the screen isn't 16:9."))
+            settings_save();
+        opt_child_end();
+    }
     bool fs = g_settings.fullscreen;
     if (!PLAT_TOUCH && opt_toggle("Fullscreen", &fs, false, "Fills the screen. You can also press F11, Alt+Enter or Cmd+Ctrl+F.")) {
         g_settings.fullscreen = fs;
@@ -890,6 +903,20 @@ static void tab_display(void) {
         if (dyn) opt_disable_next(), opt_needs_next("Dynamic resolution", "Off");
         if (opt_preview("Resolution", &ri, res, NRES, rdef, d, false))
             g_settings.res_mode = res_mode[ri], g_settings.res_auto = false;
+        // the frame rate at this resolution (user 2026-12-15, issue #1017; as ReTri): Auto is the frame pacer, 30 / 60
+        // fix the game's mode - neither the pacer nor the game's own switch changes it (pace.c pace_fixed). Linked
+        // under Resolution as FPS target is under Dynamic, and set aside with it while Dynamic is on.
+        opt_child_begin(!dyn);
+        static const char *fps[] = {LN("Auto"), LN("30"), LN("60")};
+        static const int fps_mode[] = {FPS_TARGET_AUTO, FPS_TARGET_30, FPS_TARGET_60};
+        int fi = 0;
+        for (int i = 0; i < 3; i++) if (fps_mode[i] == g_settings.fps) fi = i;
+        if (dyn) opt_disable_next(), opt_needs_next("Dynamic resolution", "Off");
+        if (opt_choice("FPS", &fi, fps, 3, 0,
+                       "The game's frame rate at this resolution. Auto switches to 30 when 60 doesn't fit. 60 is "
+                       "smoother, 30 is easier on slower machines."))
+            g_settings.fps = fps_mode[fi];
+        opt_child_end();
     }
     {
         char now[160] = "", d[640];  // (in the menus' language already: the row leaves it as it is)
@@ -1266,6 +1293,10 @@ extern "C" bool crash_consent_popup(float s, ImFont *title) {
                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
     ImGui::PopStyleVar();
     if (!open) return false;
+    // The cursor on Enable, lit, whenever no button here has it: when it opens (no button had it, and Enter / A did
+    // nothing) and when the first setup's page behind takes it for its first row a few frames later
+    bool refocus = !ImGui::IsWindowFocused() || ImGui::IsWindowAppearing() || !ImGui::GetFocusID();
+    if (refocus) ImGui::SetWindowFocus();
     ImGui::PushTextWrapPos(0);
     if (title) ImGui::PushFont(title);
     ImGui::TextColored(plastic_col(plastic_theme().title), "%s", L("Send crash reports?"));
@@ -1284,6 +1315,8 @@ extern "C" bool crash_consent_popup(float s, ImFont *title) {
     static int frames;
     bool auto_press = test && ++frames == 20;
     if (ImGui::Button(L("Enable"), ImVec2(bw, 44 * s)) || (auto_press && !strcmp(test, "enable"))) pick = 1;
+    // (lit after SetFocusID, which hides the cursor when the last input was the mouse)
+    if (refocus) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow()), ImGui::SetNavCursorVisible(true);
     ImGui::SameLine(0, gap);
     ImGui::SetItemDefaultFocus();
     if (ImGui::Button(L("Disable"), ImVec2(bw, 44 * s)) || (auto_press && !strcmp(test, "disable"))) pick = 0;
@@ -1504,7 +1537,7 @@ static void keyboard_draw(ImGuiIO &io, float scale) {
 #endif
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize,
                                                   IM_COL32(0, 0, 0, (int)(plastic_theme().dim * 255)));
-    float w = fminf(io.DisplaySize.x * 0.9f, 1100 * scale);
+    float w = osk_window_width(scale, PLAT_TOUCH && !plat_touch_tablet());
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(w, 0), ImGuiCond_Always);
     ImGui::Begin("##kbd", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
@@ -1903,12 +1936,30 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
         case 0: tab_display(); break;
         case 1: tab_audio(); break;
         case 2:
-            if (game_in_play()) save_editor_draw(scale);
+            if (game_in_play()) {
+                // (an edit rules out a seed's Randomizer achievements and Untouchable: nohit.c. An edit is a control
+                // changed here AND the save different after: the game keeps running behind the menu, so a byte the game
+                // writes meanwhile is not one on its own)
+                static uint8_t before[0x5ee0];
+                const uint8_t *live = (const uint8_t *)(uintptr_t)GA(LIVE_SAVE);
+                unsigned changes = g_opt_changes;
+                memcpy(before, live, sizeof before);
+                save_editor_draw(scale);
+                if (g_opt_changes != changes && memcmp(before, live, sizeof before)) ach_save_tampered();
+            }
             else ImGui::TextDisabled("%s", L("Load a save to edit it."));
             break;
         case 3: rando_tab_draw(scale); break;
         case 4: if (warp_tab_draw(scale)) set_open(false); break;
-        case 5: cheats_draw(scale); break;
+        case 5: {  // (a one-time cheat changes the save: the same as the Save Editor, nohit.c - and the same rule)
+            static uint8_t before[0x5ee0];
+            const uint8_t *live = game_in_play() ? (const uint8_t *)(uintptr_t)GA(LIVE_SAVE) : nullptr;
+            unsigned changes = g_opt_changes;
+            if (live) memcpy(before, live, sizeof before);
+            cheats_draw(scale);
+            if (live && g_opt_changes != changes && memcmp(before, live, sizeof before)) ach_save_tampered();
+            break;
+        }
         case 6: difficulty_draw(scale); break;
         case 11: general_draw(scale); break;
         case 12: interface_draw(scale); break;
@@ -2016,7 +2067,9 @@ static void bar_draw(ImGuiIO &io, float scale) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
     // the keys
-    if (!ui_text_busy() && g_ask < 0 && g_notice.empty()) {
+    // (not under the crash reports question either: drawn after the bar, it would get the same Enter / A - Enter
+    // opened Settings over the question)
+    if (!ui_text_busy() && g_ask < 0 && g_notice.empty() && !crashreport_should_ask()) {
         auto pressed = [](ImGuiKey a, ImGuiKey b, ImGuiKey c) {
             return ImGui::IsKeyPressed(a) || ImGui::IsKeyPressed(b) || ImGui::IsKeyPressed(c);
         };
@@ -2649,7 +2702,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             // B with nothing focused-deeper goes back to the bar (not the Esc / B that ends typing: typing is from the
             // frame before, so it's still true the frame a field lets go)
             if (!any_popup && !typing && !ui_text_busy() && !controls_ui_took_back() && !rando_tab_took_back() &&
-                !save_editor_took_back() && !warp_tab_took_back() &&
+                !save_editor_took_back() && !warp_tab_took_back() && !interface_took_back() &&
                 ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
                 (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
                 back = true;

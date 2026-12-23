@@ -16,7 +16,8 @@ enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /
 enum { AA_OFF = 0, AA_SMAA = 1 };
 // the game's shadow map: none, half the Switch's size, or 1 to 4 times it (output_scale_shadow). In menu order.
 enum { SHADOW_OFF = 0, SHADOW_HALF, SHADOW_DEFAULT, SHADOW_2X, SHADOW_3X, SHADOW_4X };
-enum { FPS_TARGET_60 = 0, FPS_TARGET_30 = 1, FPS_TARGET_MIXED = 2 };  // Internal FPS target (pace.c pace_target_30)
+// FPS target (pace.c pace_target_30); AUTO only for the FPS row (g_settings.fps): the frame pacer decides
+enum { FPS_TARGET_60 = 0, FPS_TARGET_30 = 1, FPS_TARGET_MIXED = 2, FPS_TARGET_AUTO = 3 };
 enum { AO_SWITCH = 0, AO_HIGH = 1, AO_OFF = 2 };  // the game's ambient occlusion: the Switch's size, up to twice it (output_scale_ao), or none
 enum { PROMPTS_AUTO = 0, PROMPTS_NINTENDO = 1, PROMPTS_XBOX = 2, PROMPTS_PLAYSTATION = 3 };
 enum { DPAD_NOTHING = 0, DPAD_ITEMS = 1, DPAD_MOVE = 2 };
@@ -36,7 +37,7 @@ enum { COOP_COLOURS = 8 };  // the co-op Playerlink.bfres colour sets: green, re
 // too (runtime/ui/i18n.mm). LANG_AUTO follows the host's language (macOS / Windows: the user's preferred languages;
 // Linux: $LC_ALL / $LC_MESSAGES / $LANG); the rest are the codes of the languages the game has text for.
 // The ones from N_GAME_LANGUAGES on are the menus' only (pt-BR): the game has no text for them and is told en-US.
-enum { LANG_AUTO = 0, N_GAME_LANGUAGES = 12, N_LANGUAGES = 13 };
+enum { LANG_AUTO = 0, N_GAME_LANGUAGES = 15, N_LANGUAGES = 16 };
 extern const char *const g_language_codes[N_LANGUAGES];  // what the game is told: "ja", "en-US", "es", ...
 extern const char *const g_language_names[N_LANGUAGES];  // ("Auto", "Japanese", ..., "Spanish")
 extern const char *const g_language_endonyms[N_LANGUAGES];  // each in its own language, for the menu ("日本語", "Deutsch")
@@ -59,6 +60,7 @@ typedef struct {
     int ao_quality;      // AO_*: the resolution of the game's ambient occlusion
     int shadow_quality;  // SHADOW_*: the resolution of the game's shadow map
     int fps_target;      // FPS_TARGET_*: the game's 30 or 60 fps mode, or 30 outdoors (the Field) and 60 indoors
+    int fps;             // FPS_TARGET_AUTO / _30 / _60: the FPS row under Resolution, in effect while Dynamic is off
     int dyn_min;         // Dynamic resolution's lowest render height in lines: 360, 540 or 720
     float volume;        // master volume, 1 = 100%
     int audio_out;       // AUDIO_OUT_*: speaker layout of the game's sound (runtime/services/audio.c)
@@ -71,6 +73,8 @@ typedef struct {
     bool metal_hud;      // macOS: Apple's Metal Performance HUD over the game (runtime/nvn/metal.m metal_hud_apply)
     int show_fps;        // FPS_*: the frame rate counter's corner (FPS_OFF: none)
     int fps_corner;      // FPS_* (not off): the corner Show FPS goes back to when turned on (the menu's Position row)
+    bool skip_menu;      // Interface > Skip ReAwakening Menu: launching goes straight into the game (ui/launcher.mm)
+    bool skip_tarin_intro; // Randomizer > Global: Tarin hands over only his own item, no Escape Bottle / Hint Sheet scenes
     bool notify_devices; // Interface > Notifications: a pop-up when a controller connects / disconnects (ui/notice.mm)
     bool discord_presence; // Interface: Discord Rich Presence, "Playing ReAwakening" on Discord (runtime/discord.c)
     bool fps_advanced;   // Show advanced information: the frame rate counter as a developer overlay (menu.mm perf_overlay)
@@ -103,6 +107,7 @@ typedef struct {
     bool popups_asked;   // the start screen's one-time "show achievement popups?" question was answered
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     int crash_reports;   // send crash reports (runtime/crashreport.h): -1 not asked yet, 0 no, 1 yes
+    bool desktop_asked;  // Linux AppImage: the start screen's one-time "add ReAwakening to your app menu?" was answered
     bool old_app_asked;  // macOS: the start screen's "move the old LAS Recomp.app to the Trash?" was answered
     // cheats (runtime/ui/cheats.mm), applied every frame while a save is loaded
     bool cheat_hearts;   // health kept full
@@ -217,9 +222,9 @@ extern const char *const g_weathers[N_WEATHERS];  // (by WEATHER_*: Off, Rain, S
 extern const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES];  // (the menu's names)
 
 extern Settings g_settings;
-// The FPS target in effect: Dynamic resolution's own (user 2026-11-12) - with a resolution of the player's choosing
-// the frame pacer decides (pace.c), as at 60
-static inline int settings_fps_target(void) { return g_settings.dyn_res ? g_settings.fps_target : FPS_TARGET_60; }
+// The FPS target in effect: Dynamic resolution's own (user 2026-11-12), or with a resolution of the player's choosing
+// the FPS row (as ReTri; issue #1017): Auto is the frame pacer's choice (pace.c), 30 / 60 the game's mode, fixed
+static inline int settings_fps_target(void) { return g_settings.dyn_res ? g_settings.fps_target : g_settings.fps; }
 
 const char *touch_control_name(int i);  // the on-screen controls' ini names (touch_ctl_<name>), "" past TOUCH_NCTL
 

@@ -14,6 +14,7 @@
 #include <execinfo.h>
 #endif
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/userfaultfd.h>
 #include <pthread.h>
 #include <sched.h>
@@ -34,6 +35,7 @@
 #include <unistd.h>
 
 #include "../paths.h"
+#include "../crashreport.h"
 #include "../platform.h"
 #include "posix_log.h"
 
@@ -536,7 +538,15 @@ void plat_system_info(PlatSysInfo *si) {
     }
     struct sysinfo s;
     if (sysinfo(&s) == 0) si->ram = (uint64_t)s.totalram * s.mem_unit;
-    si->package = getenv("APPIMAGE") ? "AppImage" : NULL;  // (set by the AppImage runtime; its value is a path: not logged)
+    // APPIMAGE / APPDIR are set by the AppImage runtime (their values are paths: not logged), and inherited by what it
+    // starts: a tarball build started from inside one is no AppImage, so the binary must be in APPDIR's mount
+    si->package = NULL;
+    const char *appdir = getenv("APPDIR");
+    char mount[PATH_MAX], exe[PATH_MAX];
+    if (getenv("APPIMAGE") && appdir && realpath(appdir, mount) && realpath("/proc/self/exe", exe)) {
+        size_t n = strlen(mount);
+        if (!strncmp(exe, mount, n) && exe[n] == '/') si->package = "AppImage";
+    }
 }
 
 void plat_init(void) {
@@ -688,6 +698,7 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx) {
     if (rt_fault_watch(fa, pc)) return;
     char what[32];
     snprintf(what, sizeof what, "signal %d", sig);
+    if (!crashreport_active()) rt_fault_report(what, fa, pc, lr);
     rt_fault_describe(what, fa, pc, lr);
     // Then the handler that was installed before ours - crashpad's, when crash reports are on (it writes the report
     // and ends the process) - with the fault's own state. Otherwise (or if it returns): die of the same signal, back
@@ -705,6 +716,7 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx) {
 // A fatal error (rt_fatal_trace) about to abort(): the SIGABRT handler from before ours back (crashpad's, when crash
 // reports are on), so the abort reaches it
 void plat_fatal_handoff(void) {
+    if (!crashreport_active()) return;
     for (int i = 0; i < N_CRASH_SIGS; i++)
         if (g_crash_sigs[i] == SIGABRT) {
             struct sigaction *o = &g_prev_action[i];
@@ -767,6 +779,7 @@ static int rm_entry(const char *path, const struct stat *sb, int flag, struct FT
     return remove(path) == 0 || errno == ENOENT ? 0 : -1;  // (gone already: e.g. a ._ file macOS removed with its folder on exFAT)
 }
 bool plat_remove_tree(const char *dir) { return nftw(dir, rm_entry, 16, FTW_DEPTH | FTW_PHYS) == 0; }
+bool plat_replace_file(const char *from, const char *to) { return rename(from, to) == 0; }
 const char *plat_cloud_synced(const char *dir) { (void)dir; return NULL; }
 
 // End the process at once, skipping the library teardown: as on Windows, the GPU driver's threads crashed in exit()

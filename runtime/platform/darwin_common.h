@@ -155,6 +155,7 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx) {
     if (rt_fault_watch(fa, pc)) return;
     char what[32];
     snprintf(what, sizeof what, "signal %d", sig);
+    if (!crashreport_active()) rt_fault_report(what, fa, pc, lr);
     rt_fault_describe(what, fa, pc, lr);
     // Then die of the same signal: back to the faulting instruction with the default action, so the process ends
     // with the crash's own state (crashpad, when crash reports are on, takes it from there: EXC_CRASH). A signal
@@ -182,3 +183,4 @@ static int rm_entry(const char *path, const struct stat *sb, int flag, struct FT
     return remove(path) == 0 || errno == ENOENT ? 0 : -1;  // (gone already: e.g. a ._ file macOS removed with its folder on exFAT)
 }
 bool plat_remove_tree(const char *dir) { return nftw(dir, rm_entry, 16, FTW_DEPTH | FTW_PHYS) == 0; }
+bool plat_replace_file(const char *from, const char *to) { return rename(from, to) == 0; }

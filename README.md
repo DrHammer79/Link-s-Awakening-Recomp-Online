@@ -347,6 +347,9 @@ Game files, saves, seeds, settings and logs:
 - iPhone and iPad: the app's folder in Files (On My iPhone / On My iPad > ReAwakening).
 - A source checkout with `extracted/` in the folder the app starts from: that folder.
 - You can move it to another folder or drive in Settings > System > Data folder.
+- To move saves between devices, use Export saves and Import saves in Settings > System > Saves. Export takes
+  the seeds you tick, with their saves. Import also takes save files from an emulator (`savedata0.bin` to
+  `savedata3.bin`, or a .zip of them): each goes into its own slot, and you can change where.
 - `--data-dir <dir>` (or `LARECOMP_DATA_ROOT=<dir>`) overrides all of these.
 - For a bug report, attach `lasrecomp.log` from that folder.
 
@@ -399,6 +402,10 @@ without touching the installed game, your game files or your saves.
 - **[@wolfchimneyrock](https://github.com/wolfchimneyrock)** - full speed on ARM Mali graphics (#527), the CPU and GPU working in parallel on Mali (#529), and faster render passes on Mali (#528, #534), a cheaper FSR upscale (#532), the game on the big cores of ARM and Intel hybrid CPUs on Linux (#533), no more flickering grass and shadows on Mali (#546), the game starting on Snapdragon (Adreno) devices (#561), much faster shaders on Mali and Adreno (#562, #563, #579), faster graphics memory on Mali with Mesa (#564), GPU tuning tools for Vulkan (#565), no more memory leak on Arm's Mali driver (#607), smaller shader stacks that keep 4 GB Mali boards from running out of memory (#645), less shader scratch memory on PanVK (#646), and no more white triangles over the Field on PanVK before Mesa 26.1 (#633)
 - **[@bgevko](https://github.com/bgevko)** - an option to keep the area's music during Guardian Acorns and Pieces of Power (#642)
 - **[@kryptalivian](https://github.com/kryptalivian)** - local achievements, with a history log and in-game popups (#864)
+- **[@OtokySan](https://github.com/OtokySan)** - less graphics memory on Mac and iOS: Metal reuses finished uniform buffers instead of making new ones (#975)
+- **[@mamcjr](https://github.com/mamcjr)** - the right colours in Mabe Village's phone booth on Mali phones whose driver allows only 16 vertex bindings (#1075), Android on Vulkan 1.1 and 1.2 drivers that have the extensions for 1.3 (#1078), and Android drivers without synchronization2 (#1088)
+- **[@7akeem0](https://github.com/7akeem0)** - sharp text and menu panels at 1620p and above, drawn from the game's own fonts (#1098), Arabic letter shaping and right-to-left text for language mods (#1095), and gen.py output that matches the native generator (#1092)
+- **[@victoria4dx](https://github.com/victoria4dx)** - faster memory loops, with AVX-512 versions for newer CPUs (#1124, and the same in ReTri, peiikai/ReTri#310)
 
 **Mobile ports** - special thanks to the people who brought the game to phones and tablets:
 - Android: **[@Nycolazs](https://github.com/Nycolazs)** ([LASRecomp-Android-Plus](https://github.com/Nycolazs/LASRecomp-Android-Plus))

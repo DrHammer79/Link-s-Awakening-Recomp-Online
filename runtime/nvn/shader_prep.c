@@ -1,5 +1,5 @@
 // Shader variant records, the recorder and first-visit counts (see shader_prep.h).
-#include <dirent.h>
+#include "../platform/dirent_compat.h"  // (not <dirent.h>: long names on Windows)
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -471,6 +471,10 @@ void shader_cache_tag(char *out, size_t n, const char *gpu) {
     snprintf(out, n, "%s translator %s cache %d | %s", larecomp_version(), SHADER_TRANSLATOR_ID, SHADER_CACHE_VERSION, gpu);
 }
 
+void shader_translator_tag(char *out, size_t n, const char *what) {
+    snprintf(out, n, "translator %s cache %d | %s", SHADER_TRANSLATOR_ID, SHADER_CACHE_VERSION, what);
+}
+
 bool shader_cache_tag_ok(const char *tag_path, const char *tag) {
     FILE *f = fopen(tag_path, "rb");
     if (!f) return false;
@@ -489,12 +493,9 @@ bool shader_cache_write(const char *path, const void *data, size_t n) {
     if (!f) return false;
     bool ok = fwrite(data, 1, n, f) == n;
     ok &= fclose(f) == 0;
-    if (ok) {
-#ifdef _WIN32
-        remove(path);  // (rename doesn't replace on Windows; a crash here loses the cache, never corrupts it)
-#endif
-        ok = rename(tmp, path) == 0;
-    }
+    // (replaced in one step: removing the old file first lost the cache whenever the rename then failed, e.g. a
+    // virus scanner holding the new file on Windows)
+    ok = ok && plat_replace_file(tmp, path);
     if (!ok) remove(tmp);
     return ok;
 }

@@ -142,3 +142,15 @@ GA_ADDR(LAONLINE_HEART_PICKUP_SLOT,       0x7001bc7680)
 GA_ADDR(LAONLINE_HEART_PICKUP,            0x70008a3960)
 // the game's UI pages list (its sentinel node)
 GA_ADDR(LAONLINE_UI_REGISTRY,             0x7001c97b10)
+
+// Arabic text layout and glyph cache
+GA_ADDR(ARABIC_PRINT_IMPL,               0x7001125bd0)
+GA_ADDR(ARABIC_CHAR_PRINT,               0x700111a160)
+GA_ADDR(ARABIC_REGISTER_CHAR,            0x700111e8c0)
+GA_ADDR(ARABIC_REGISTER_BULK,            0x7001120ee0)
+
+// sharp_text.c: return addresses, after a glyph is in the sheet and after nn::ui2d has made a pane's texture
+GA_ADDR(FONT_GLYPH_DRAWN_LR,             0x7001121af0)
+GA_ADDR(PANE_SHADOW_TEXTURE_LR,          0x7001169790)
+GA_ADDR(PANE_CAPTURE_TEXTURE_LR,         0x7001155ff4)
+GA_ADDR(PANE_CAPTURE_RESULT_LR,          0x7001156048)

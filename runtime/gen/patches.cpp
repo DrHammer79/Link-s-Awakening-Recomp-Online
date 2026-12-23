@@ -255,6 +255,25 @@ std::string items_nav(Module &m, uint64_t a) {
                ax(a), ": ldr w22, [x8] (items page: the next cell) */");
 }
 
+// The Ocarina's song choice (#1038): Y / X on the Ocarina open it (+0x4024: the button) before putting it on the button;
+// a d-pad direction presses Y for the page, and these open the choice for that direction and put the Ocarina on it.
+std::string song_choice_open(Module &m, uint64_t a) {
+    uint32_t w = m.image_word(a);
+    check(w == 0xb8286a7f, a, w);  // str wzr, [x19, x8] (+0x4024: for Y)
+    return cat("{ ST32(c->x[19] + c->x[8], 0); extern void rt_song_choice_open(void); rt_song_choice_open(); }", "  /* ",
+               ax(a), ": str wzr, [x19, x8] (the song choice opens for Y) */");
+}
+
+// (the song choice's "put it on the button", else the page's own for Y before any song is learned)
+std::string items_assign(Module &m, uint64_t a) {
+    uint32_t w = m.image_word(a);
+    bool from_choice = a == A("SONG_ASSIGN_SITE");
+    check(w == (from_choice ? 0x94000905u : 0x94000acau), a, w);  // bl ITEMS_ASSIGN
+    return at(cat("{ extern int rt_song_assign(int); if (rt_song_assign(", (int)from_choice, ")) c->x[0] = 0; ",
+                  "else { extern void f_@ITEMS_ASSIGN@(Cpu *); c->x[30] = ", ax(a + 4), "ull; f_@ITEMS_ASSIGN@(c); } }",
+                  "  /* ", ax(a), ": bl ITEMS_ASSIGN (the Ocarina: a d-pad direction instead) */"));
+}
+
 // The file select's cursor: a tap on a file puts the cursor there right after the list helper.
 std::string file_select_nav(Module &m, uint64_t a) {
     uint32_t w = m.image_word(a);
@@ -364,7 +383,10 @@ std::string equip_y_test(Module &m, uint64_t a) {
                "; }", "  /* ", ax(a), ": tbnz w8, #3 (Y newly pressed, or a d-pad direction) */");
 }
 
-const uint32_t EQUIP_Y_READ_SLOTS[12] = {0xf, 0xe, 0xd, 0x6, 0x5, 0x4, 0x3, 0x2, 0x7, 0xc, 0x8, 0x9};  // (each check's item)
+// Sites 12-14: a bottle's fairy is let out from Link's "bottle N pressed" bytes, which his per-frame input update
+// (main+0xd355c0) sets with the same Y / X test and read (#1031).
+const uint32_t EQUIP_Y_READ_SLOTS[15] = {0xf, 0xe, 0xd, 0x6, 0x5, 0x4, 0x3, 0x2, 0x7, 0xc, 0x8, 0x9,  // (each check's item)
+                                         0xd, 0xe, 0xf};
 
 std::string equip_y_read(Module &m, uint64_t a) {
     uint64_t off = a - m.base;
@@ -372,7 +394,7 @@ std::string equip_y_read(Module &m, uint64_t a) {
     check((w & 0xFFFFFFE0) == 0x39428900 && (w & 31) < 30, a, w);  // ldrb wN, [x8, #0xa2]
     size_t idx = 0;
     while (idx < T.equip_y_read_sites.size() && T.equip_y_read_sites[idx] != a) idx++;
-    if (idx >= T.equip_y_read_sites.size() || idx >= 12) throw GenError("ValueError: equip_y_read site");
+    if (idx >= T.equip_y_read_sites.size() || idx >= 15) throw GenError("ValueError: equip_y_read site");
     uint32_t slot = EQUIP_Y_READ_SLOTS[idx];
     if (off + 8 <= m.nso.image.size()) {
         uint32_t n = m.nso.u32(off + 4);
@@ -634,6 +656,9 @@ PatchSet build_patches(const std::string &version_key) {
     set(A("ITEMS_PAGE_SITE"), items_page);
     set(A("PAUSE_MENU_SITE"), pause_menu);
     set(A("ITEMS_NAV_SITE"), items_nav);
+    set(A("SONG_CHOICE_OPEN_SITE"), song_choice_open);
+    set(A("ITEMS_ASSIGN_SITE"), items_assign);
+    set(A("SONG_ASSIGN_SITE"), items_assign);
     set(A("FILE_SELECT_NAV_SITE"), file_select_nav);
     set(A("MAP_PAGE_SITE"), map_page);
     set(A("HUD_HEARTS_SITE"), hud_hearts);
@@ -648,8 +673,8 @@ PatchSet build_patches(const std::string &version_key) {
     set(A("BOTTLE1_USE_SITE"), bottle1_use);
 
     std::vector<uint64_t> y_test;
-    for (int i = 0; i < 12; i++) y_test.push_back(A(("EQUIP_Y_TEST_SITES_" + std::to_string(i)).c_str()));
-    for (int i = 0; i < 12; i++) T.equip_y_read_sites.push_back(A(("EQUIP_Y_READ_SITES_" + std::to_string(i)).c_str()));
+    for (int i = 0; i < 15; i++) y_test.push_back(A(("EQUIP_Y_TEST_SITES_" + std::to_string(i)).c_str()));
+    for (int i = 0; i < 15; i++) T.equip_y_read_sites.push_back(A(("EQUIP_Y_READ_SITES_" + std::to_string(i)).c_str()));
     for (uint64_t a : y_test) set(a, equip_y_test);
     for (uint64_t a : T.equip_y_read_sites) set(a, equip_y_read);
 
@@ -705,6 +730,16 @@ PatchSet build_patches(const std::string &version_key) {
         for (const char *t : targets) h.targets.push_back(A(t));
         H[A(site)] = h;
     };
+    hook("ARABIC_READ_SITE", 0x2a0803e0, {});
+    hook("ARABIC_GLYPH_SITE", 0x97ffcfad, {});
+    hook("ARABIC_PRINT_SITE", 0x94000030, {});
+    hook("ARABIC_PRINT_LINES_SITE", 0x9400000f, {});
+    hook("ARABIC_BEGIN_SITE", 0x97fea232, {});
+    hook("ARABIC_END_LINES_SITE", 0x97fea22c, {});
+    hook("ARABIC_END_SITE", 0x97fea219, {});
+    hook("ARABIC_REGISTER_SITE", 0x97fffed5, {});
+    hook("ARABIC_REGISTER_UTF8_SITE", 0x97fffee6, {});
+    hook("ARABIC_BULK_SITE", 0x97ffff34, {});
     hook("BUFF_MUSIC_PICKUP_SITE", 0x97ccd77b, {});            // bl main+0xaf560: Guardian Acorn / Piece of Power music
     hook("BUFF_MUSIC_FLAGS_SITES_0", 0xb95b8d15, {});          // ldr w21, [x8, #0x1b8c]: music update, power-up sound flag
     hook("BUFF_MUSIC_FLAGS_SITES_1", 0xb95b8d14, {});          // ldr w20: zone music
@@ -738,6 +773,9 @@ PatchSet build_patches(const std::string &version_key) {
     hook("EFFECT_BONE_SITE", 0xf9402ac0, {"EFFECT_BONE_SKIP"});  // a bone-following effect without its bone (#349)
     hook("TEXT_RATE_SITE", 0xb9028408, {});                    // a message pane's text step (#681)
     hook("TEXT_SNAP_SITE", 0x540002cb, {});                    // message text short of the page's end (#681)
+    hook("MSG_LABEL_SITE", 0xaa0303e8, {});                    // a message looked up by its label (achievements)
+    hook("BGM_PLAY_SITE", 0xd10403ff, {});                     // a song started by name (achievements)
+    hook("CUCCO_ATTACK_SITE", 0x320003e8, {});                 // a cucco calls its flock (achievements)
     hook("LAONLINE_GAMEOVER_SITE", 0xf9400ff4, {});            // the Game Over event submitted (online play: laonline_death.c)
 
     // ---- LAS Recomp Co-Op: local co-op's hook sites (patches.py _COOP_HOOKS; runtime/hle/coop.c and coop/*.inc say

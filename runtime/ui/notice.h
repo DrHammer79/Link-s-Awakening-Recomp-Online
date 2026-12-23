@@ -17,6 +17,10 @@ bool notice_wanted(bool menu_open);
 // on). ds: the display size, scale: design pixels (1080p) to pixels, font: the menus' font
 void notice_draw(ImVec2 ds, float scale, ImFont *font);
 
+// a message pop-up in the same corner and look (any thread): head and line in English, translated as drawn (LN them).
+// Shown whether or not the device pop-ups are on. The update found with the start screen skipped (launcher.mm).
+void notice_message(const char *head, const char *line);
+
 // Shared pieces for other notices
 // an eased fade for a notice t seconds in: in, hold, out (0..1; 0 before and after)
 float notice_fade(float t, float in, float hold, float out);
@@ -27,3 +31,5 @@ void notice_panel(ImDrawList *dl, ImVec2 a, ImVec2 b, float alpha, float scale);
 
 // The Settings' Interface page (menu.mm tabs_body)
 void interface_draw(float scale);
+// B / Esc took the cursor from its right column back to Notifications this frame (the menu mustn't close on it)
+bool interface_took_back(void);

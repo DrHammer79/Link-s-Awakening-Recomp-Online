@@ -15,6 +15,8 @@
 #include "../rt.h"
 #include "../settings.h"
 
+int rt_arabic(Cpu *c, uint64_t site);
+
 void rt_mb_seen(uint64_t o);  // miniboss.c
 int rt_shadow_link_appear(uint64_t o);
 int rt_shadow_link_bgm(void);
@@ -32,8 +34,19 @@ uint32_t rt_text_rate(uint32_t game_bits);  // text_speed.c
 int rt_text_snap(void);
 int rt_coop_hook(Cpu *c, int which);  // coop.c (which: the COOP_* site, below)
 
-// The hook sites (game_addresses.h): which one a site is, by the selected game version's table
+// The hook sites (game_addresses.h): which one a site is, by the selected game version's table.
+// Keep the ten ARABIC_ entries together at the top, READ first and BULK last: rt_hook sends that range to rt_arabic.
 #define HOOK_SITES(X) \
+    X(ARABIC_READ_SITE) \
+    X(ARABIC_GLYPH_SITE) \
+    X(ARABIC_PRINT_SITE) \
+    X(ARABIC_PRINT_LINES_SITE) \
+    X(ARABIC_BEGIN_SITE) \
+    X(ARABIC_END_LINES_SITE) \
+    X(ARABIC_END_SITE) \
+    X(ARABIC_REGISTER_SITE) \
+    X(ARABIC_REGISTER_UTF8_SITE) \
+    X(ARABIC_BULK_SITE) \
     X(MB_SEEN_SITE) \
     X(SHADOW_LINK_APPEAR_SITE) \
     X(SHADOW_LINK_BGM_SITE) \
@@ -127,12 +140,16 @@ int rt_coop_hook(Cpu *c, int which);  // coop.c (which: the COOP_* site, below)
     X(COOP_PART_GONE_SITE_0) \
     X(COOP_PART_GONE_SITE_1) \
     X(COOP_CULL_SITE) \
-    X(COOP_JOIN_CAMERA_SITE)
+    X(COOP_JOIN_CAMERA_SITE) \
+    X(MSG_LABEL_SITE) \
+    X(BGM_PLAY_SITE) \
+    X(CUCCO_ATTACK_SITE)
 enum {
 #define X(name) H_##name,
     HOOK_SITES(X)
 #undef X
 };
+_Static_assert(H_ARABIC_READ_SITE == 0 && H_ARABIC_BULK_SITE == 9, "rt_hook takes the ARABIC_ sites as one range");
 static const size_t hook_field[] = {
 #define X(name) offsetof(GameAddrs, name),
     HOOK_SITES(X)
@@ -158,6 +175,8 @@ static int hook_id(uint64_t site) {
 
 int rt_hook(Cpu *c, uint64_t site) {
     int id = hook_id(site);
+    if (id >= H_ARABIC_READ_SITE && id <= H_ARABIC_BULK_SITE)
+        return rt_arabic(c, site);
     switch (id) {
     case H_MB_SEEN_SITE:  // MB_SEEN_SITE - ldr x8, [x21]: an actor seen
         rt_mb_seen(c->x[21]);
@@ -233,6 +252,21 @@ int rt_hook(Cpu *c, uint64_t site) {
     case H_TEXT_RATE_SITE:  // TEXT_RATE_SITE - str w8, [x0, #0x284]: a message pane's text step (Text speed, #681)
         ST32(c->x[0] + 0x284, rt_text_rate((uint32_t)c->x[8]));
         return 1;
+    case H_MSG_LABEL_SITE: {  // MSG_LABEL_SITE - mov x8, x3: a message looked up by its label (x2, length x3)
+        extern void ach_events_message(uint64_t label, uint64_t len);  // (achievements: ach_events.c)
+        ach_events_message(c->x[2], c->x[3]);
+        return 0;
+    }
+    case H_BGM_PLAY_SITE: {  // BGM_PLAY_SITE - sub sp, sp, #0x100: a song started, x1 -> {name, length}
+        extern void ach_events_bgm(uint64_t name, uint64_t len);  // (achievements: ach_events.c)
+        if (c->x[1]) ach_events_bgm(LD64(c->x[1]), LD64(c->x[1] + 8));
+        return 0;
+    }
+    case H_CUCCO_ATTACK_SITE: {  // CUCCO_ATTACK_SITE - mov w8, #1: a cucco out of life calls its flock
+        extern void ach_events_cucco(void);  // (achievements: ach_events.c)
+        ach_events_cucco();
+        return 0;
+    }
     case H_TEXT_SNAP_SITE:  // TEXT_SNAP_SITE - b.lt: text short of the page's end; Instant takes the "at the end" path
         return rt_text_snap();
     case H_CHOICE_COUNT_SITE: {  // CHOICE_COUNT_SITE - str w8, [x19, #0x1cc4]: a question's answer count (issue #183)
