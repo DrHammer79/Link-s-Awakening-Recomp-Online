@@ -34,6 +34,12 @@ bool wallet_found(void) { return wallet_seed() && flags_ext_get(WALLET_FLAG); }
 // the rupee count hidden (hud_corners.c): a wallet seed, the wallet not found yet, and no Infinite rupees cheat
 bool wallet_hides_rupees(void) { return wallet_seed() && !flags_ext_get(WALLET_FLAG) && !g_settings.cheat_rupees; }
 
+// this item stays with this player online (keysanity.c rt_add_item): the wallet - each player finds his own - and rupees
+// he couldn't take without it
+bool wallet_keeps(int item, int index) {
+    return wallet_seed() && (index == WALLET_INDEX || (is_rupee(item) && !flags_ext_get(WALLET_FLAG)));
+}
+
 // rt_add_item (keysanity.c): x0 item, x2 index. Returns 1 when handled (nothing is added)
 int rt_wallet_add_item(int item, int index) {
     if (!wallet_seed()) return 0;

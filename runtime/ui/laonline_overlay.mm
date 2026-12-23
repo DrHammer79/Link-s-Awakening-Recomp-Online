@@ -425,8 +425,9 @@ static void probe_remote_draws(){
  }
 }
 
+extern "C" int laonline_launch_choice(void);  // (laonline.c: the mode this start plays, not the saved setting)
 static void draw_session_header(ImDrawList *dl,ImVec2 display,ImFont *font,float scale){
-    if(g_settings.laonline_play_mode==3){int peers=laonline_players(-1,NULL,0,NULL,0,NULL);if(peers<0)return;char label[140];snprintf(label,sizeof label,"Global %s | %d / 100 players | Your own save | %s",laonline_v12_global_is_randomizer()?"Randomizer":"Vanilla",peers+1,laonline_v12_pvp_local()?"PvP ON (R3/F6)":"R3/F6: PvP");ImVec2 size=font->CalcTextSizeA(18*scale,FLT_MAX,0,label);float x=(display.x-size.x)*.5f;dl->AddRectFilled(ImVec2(x-14*scale,8*scale),ImVec2(x+size.x+14*scale,42*scale),IM_COL32(5,25,43,225),12*scale);dl->AddText(font,18*scale,ImVec2(x,15*scale),IM_COL32_WHITE,label);return;}
+    if(laonline_launch_choice()==3){int peers=laonline_players(-1,NULL,0,NULL,0,NULL);if(peers<0)return;char label[140];snprintf(label,sizeof label,"Global %s | %d / 100 players | Your own save | %s",laonline_v12_global_is_randomizer()?"Randomizer":"Vanilla",peers+1,laonline_v12_pvp_local()?"PvP ON (R3/F6)":"R3/F6: PvP");ImVec2 size=font->CalcTextSizeA(18*scale,FLT_MAX,0,label);float x=(display.x-size.x)*.5f;dl->AddRectFilled(ImVec2(x-14*scale,8*scale),ImVec2(x+size.x+14*scale,42*scale),IM_COL32(5,25,43,225),12*scale);dl->AddText(font,18*scale,ImVec2(x,15*scale),IM_COL32_WHITE,label);return;}
     // One compact session bar, including the local participant. No native model assets are copied.
     int n=laonline_map_player(-1,NULL);if(n>4)n=4;
     if(n>0){

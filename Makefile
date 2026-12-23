@@ -537,7 +537,7 @@ $(LASRANDO): $(LASRANDO_C) $(LASRANDO_CXX) $(wildcard runtime/rando/*.h runtime/
 HOSTCXX ?= clang++
 lasgen: $(LASGEN)
 $(LASGEN): $(wildcard runtime/gen/*.cpp runtime/gen/*.hpp runtime/gen/*.h runtime/gen/*.inc) runtime/game_addresses/versions.h \
-           $(wildcard runtime/game_addresses/patches_v*.h)
+           $(wildcard runtime/game_addresses/patches_v*.h) $(wildcard runtime/game_addresses/coop_player_reads_v*.h)
 	@mkdir -p $(dir $@)
 	$(HOSTCXX) -std=c++17 -O2 $(filter %.cpp,$^) -o $@
 

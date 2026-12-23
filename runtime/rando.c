@@ -49,6 +49,13 @@ static void apply_data(uint64_t img_off, const uint8_t *bytes, size_t n) {
     memcpy(p, bytes, n);
 }
 
+// the main module's end in the image (loader.c): a patch reaching past it would write into other memory
+static bool in_module(uint64_t off, size_t n) {
+    extern uint64_t loader_main_size(void);
+    uint64_t size = loader_main_size();
+    return off <= size && n <= size - off;
+}
+
 static bool is_code(uint64_t off) { return off < GA(MAIN_CODE_SIZE); }
 
 static void load_pchtxt(const char *path) {
@@ -80,6 +87,7 @@ static void load_pchtxt(const char *path) {
             char *q = strchr(line, '"'), *e = q ? strrchr(q + 1, '"') : NULL;
             if (!q || !e) continue;
             n = (size_t)(e - q - 1);
+            if (n >= sizeof bytes) { LOG("[rando] %s: text at %#x too long, skipped\n", path, off); continue; }
             memcpy(bytes, q + 1, n);
             bytes[n++] = 0;
         } else {
@@ -89,6 +97,7 @@ static void load_pchtxt(const char *path) {
                 bytes[n++] = (uint8_t)b;
             }
         }
+        if (!in_module(off, n)) { LOG("[rando] %s: patch at %#x is outside the game's code, skipped\n", path, off); continue; }
         if (!is_code(off) || is_string) {
             apply_data(off, bytes, n);
             ndata++;

@@ -300,6 +300,16 @@ def prune():
         elif not any(m.host for m in r.members):
             r.members[0].host = True
             r.host = r.members[0].name
+    # a seed goes with its room (kept while someone still plays in the lobby)
+    for lobby, kept in list(seeds.items()):
+        L = lobbies.get(lobby)
+        if not (L and L.players) and not any(r.lobby() == lobby and r.password == kept[0] for r in rooms.values()):
+            del seeds[lobby]
+
+
+def seed_member(lobby, password, name):  # in that Co-op Randomizer room
+    return any(r.mode == 2 and r.lobby() == lobby and r.password == password and any(m.name == name for m in r.members)
+               for r in rooms.values())
 
 
 class Room:
@@ -494,7 +504,8 @@ def board(b):
 
 # ---------------------------------------------------------------- a Co-op Randomizer room's seed (0x16 / 0x17 / 0x18):
 # the host's game uploads it, a joiner's downloads it (tools/rando/lao_seed_transfer.py: verified patches against each
-# player's own game files). Kept per lobby ("<room lobby>.rando") with the uploader's password; given only with it.
+# player's own game files). Taken only from a member of the room (its lobby, password and his name), given only with the
+# password, dropped when the room is gone.
 seeds = {}  # lobby -> (password, package, sha256)
 
 
@@ -513,6 +524,12 @@ async def seed_transfer(reader, writer, b):
         o += 32
         (size,) = struct.unpack_from('<I', b, o)
         digest = bytes(b[o + 4:o + 36])
+        prune()
+        if not seed_member(lobby, password, name):
+            log(f'seed upload {lobby.decode(errors="replace")} by {name.decode(errors="replace")}: not in that room')
+            writer.write(frame(b'\x9d\x00'))
+            await writer.drain()
+            return
         writer.write(frame(b'\x9d\x01'))
         await writer.drain()
         data = bytearray()
@@ -522,7 +539,7 @@ async def seed_transfer(reader, writer, b):
                 data += f[1:]
             elif f[0] == 0x18:
                 break
-        ok = len(data) == size and hashlib.sha256(data).digest() == digest
+        ok = len(data) == size and hashlib.sha256(data).digest() == digest and seed_member(lobby, password, name)
         if ok:
             seeds[lobby] = (password, bytes(data), digest)
         log(f'seed upload {lobby.decode(errors="replace")} by {name.decode(errors="replace")}: {size} bytes'

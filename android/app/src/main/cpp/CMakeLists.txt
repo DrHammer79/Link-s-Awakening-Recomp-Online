@@ -36,10 +36,12 @@ function(las_id out len)
 endfunction()
 file(GLOB PATCH_TABLES RELATIVE ${R} ${R}/runtime/game_addresses/patches_v*.h)
 list(SORT PATCH_TABLES)
+file(GLOB COOP_READS RELATIVE ${R} ${R}/runtime/game_addresses/coop_player_reads_v*.h)
+list(SORT COOP_READS)
 # (the generator's sources in the Makefile's order: GAMELIB_SRCS)
 file(GLOB GEN_FILES RELATIVE ${R} ${R}/runtime/gen/*.cpp ${R}/runtime/gen/*.hpp ${R}/runtime/gen/*.h ${R}/runtime/gen/*.inc)
 list(SORT GEN_FILES)
-las_id(GAMELIB_ID 16 runtime/game_addresses/versions.h ${PATCH_TABLES} ${GEN_FILES} tools/rando/patch_variants.json
+las_id(GAMELIB_ID 16 runtime/game_addresses/versions.h ${PATCH_TABLES} ${COOP_READS} ${GEN_FILES} tools/rando/patch_variants.json
        tools/gamelib_entry.c runtime/hle/hle_symbols.txt runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h
        "${GAMELIB_CFLAGS}\n")
 las_id(GAMELIB_BASE_ID 16 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/fetch_zig.sh

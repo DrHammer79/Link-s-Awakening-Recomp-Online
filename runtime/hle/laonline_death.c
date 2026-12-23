@@ -16,13 +16,13 @@
 static pthread_mutex_t mx=PTHREAD_MUTEX_INITIALIZER;
 static int connected,cap,pending,latched;
 static uint16_t current_map=0xffff,current_room=0xffff,death_map,death_room;
-static uint64_t sequence,send_sequence,seen[4];
+static uint64_t sequence,send_sequence,seen[LAO_PLAYERS];
 void laonline_death_rearm_alive(void){pthread_mutex_lock(&mx);latched=0;pthread_mutex_unlock(&mx);}
 int laonline_death_active(void){pthread_mutex_lock(&mx);int dead=latched;pthread_mutex_unlock(&mx);return dead;}
 extern void laonline_notify_item(const char *,int);
 void laonline_death_transport(int on){pthread_mutex_lock(&mx);connected=on;cap=pending=0;memset(seen,0,sizeof seen);pthread_mutex_unlock(&mx);}
 void laonline_death_capability(void){pthread_mutex_lock(&mx);cap=1;pthread_mutex_unlock(&mx);}
-void laonline_death_peer_left(int id){if(id<0||id>=4)return;pthread_mutex_lock(&mx);seen[id]=0;pthread_mutex_unlock(&mx);}
+void laonline_death_peer_left(int id){if(id<0||id>=LAO_PLAYERS)return;pthread_mutex_lock(&mx);seen[id]=0;pthread_mutex_unlock(&mx);}
 void laonline_death_context(uint16_t map,uint16_t room,int alive){
  pthread_mutex_lock(&mx);current_map=map;current_room=room;
  // Called only during valid, unpaused gameplay. Loading/disconnect never rearms a death.
@@ -46,7 +46,7 @@ int laonline_death_packet(uint8_t *out,int capacity){
  pthread_mutex_unlock(&mx);return n;
 }
 void laonline_death_message(const uint8_t *b,size_t n){
- if(!b||n!=32||b[0]!=0xa0||b[1]>=4||b[14]!=0)return;
+ if(!b||n!=32||b[0]!=0xa0||b[1]>=LAO_PLAYERS||b[14]!=0)return;
  uint64_t seq;uint16_t map,room;memcpy(&seq,b+2,8);memcpy(&map,b+10,2);memcpy(&room,b+12,2);
  if(!seq)return;char name[17];memcpy(name,b+15,17);name[16]=0;
  for(int i=0;name[i];){

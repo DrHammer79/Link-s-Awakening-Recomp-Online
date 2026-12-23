@@ -125,7 +125,7 @@ check "manifest for another platform" 'fails_clean start nightly linux-aarch64 2
 check "a release tag gets no nightly" 'fails_clean start v0.7.0 $PLAT 0'
 mkdir -p "$T/srv/v0.7.0" && cp "$T/srv/nightly/"* "$T/srv/v0.7.0/"
 check "a release whose manifest names another version" 'fails_clean start v0.7.0 $PLAT 0 && grep -q "another version" "$T/out"'
-# a release updates the same way (release builds have Update: LARECOMP_UPDATE_RELEASES)
+# a release updates the same way (with LARECOMP_UPDATE_RELEASES on; this fork has it off)
 RFILE=${E2E_PREFIX:-ReAwakening}-v0.7.0-$PLAT.AppImage
 appimage v2 > "$T/srv/v0.7.0/$RFILE"
 "$T/update_sign" manifest v0.7.0 "$PLAT" "$T/srv/v0.7.0/$RFILE" > "$T/srv/v0.7.0/update-$PLAT.txt"

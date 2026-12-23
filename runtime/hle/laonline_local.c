@@ -82,6 +82,7 @@ static uint64_t g_anim_comp[LOCAL_MAX];   // (game thread: each Link's animation
 static uint16_t g_map = LAO_UNKNOWN, g_room = LAO_UNKNOWN;
 static _Atomic int g_id[LOCAL_MAX];       // the relay's id + 1 for each one connected (0: none - zero-initialized,
                                           // so no id is taken for one of ours before the thread runs: 0 is a real id)
+static int g_main_id[LOCAL_MAX];         // (g_lock) the same as Player 1's connection heard it (JOIN .. LEAVE)
 static int g_started;
 
 static uint64_t ms_now(void) { return plat_now_ns() / 1000000ull; }
@@ -148,19 +149,49 @@ void laonline_local_tick(Cpu *c, uint64_t frame) {
 
 int laonline_local_peer_message(const uint8_t *b, int len) {
     if (len < 2) return 0;
+    if (b[0] == 0x81) {  // (Player 1 connected anew: the ids he was told before are another session's)
+        pthread_mutex_lock(&g_lock);
+        memset(g_main_id, 0, sizeof g_main_id);
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    if (b[0] == 0x82 && len >= 3 && len >= 3 + b[2]) {
+        // JOIN (id, name, colour): it can come before the player's own connection has read his WELCOME, so by name - a
+        // name is in a lobby once, and these are only ours
+        char host[96], port[16], name[17], lobby[33], password[65], ours[17];
+        int on = laonline_relay_login(host, sizeof host, port, sizeof port, name, lobby, password), mine = 0;
+        pthread_mutex_lock(&g_lock);
+        for (int i = 1; i < LOCAL_MAX; i++) {
+            if (g_main_id[i] == b[1] + 1) g_main_id[i] = 0;
+            if (!on || !g_s[i].sampled_at) continue;
+            laonline_local_name(name, i, ours);
+            if (strlen(ours) == b[2] && !memcmp(ours, b + 3, b[2])) g_main_id[i] = b[1] + 1, mine = 1;
+        }
+        pthread_mutex_unlock(&g_lock);
+        if (mine) return 1;
+    }
     switch (b[0]) {
     case 0x82: case 0x83: case 0x84: case 0x8A: case 0x8B: case 0x8C: case 0x8D: case 0x93: case 0x95: break;
     default: return 0;
     }
     for (int i = 1; i < LOCAL_MAX; i++)
         if (atomic_load(&g_id[i]) == b[1] + 1) return 1;
-    return 0;
+    int mine = 0;  // (his own connection may be closed already when his LEAVE comes)
+    pthread_mutex_lock(&g_lock);
+    for (int i = 1; i < LOCAL_MAX; i++)
+        if (g_main_id[i] == b[1] + 1) { mine = 1; if (b[0] == 0x83) g_main_id[i] = 0; }
+    pthread_mutex_unlock(&g_lock);
+    return mine;
 }
 
 void laonline_local_hide(LaoSession *s) {
     for (int i = 1; i < LOCAL_MAX; i++) {
         int id = atomic_load(&g_id[i]) - 1;
-        if (id >= 0 && id < LAO_PLAYERS && s->peers[id].joined) s->peers[id].joined = 0, s->peers[id].samples = 0;
+        if (id < 0) continue;
+        pthread_mutex_lock(&g_lock);
+        g_main_id[i] = id + 1;
+        pthread_mutex_unlock(&g_lock);
+        if (id < LAO_PLAYERS && s->peers[id].joined) s->peers[id].joined = 0, s->peers[id].samples = 0;
     }
 }
 
@@ -168,7 +199,7 @@ void laonline_local_hide(LaoSession *s) {
 
 typedef struct {
     sock_t s;
-    uint8_t rb[4096];
+    uint8_t rb[70000];  // (a whole frame: up to 65535 + 2 - a WELCOME carries the lobby's progress)
     int have, welcomed, launch, queried, world_sent;
     uint64_t ping_at;
     uint8_t sent_hp, sent_max;

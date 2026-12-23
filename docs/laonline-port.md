@@ -147,6 +147,17 @@ a puppet replays your own path 1.5 s late), `host` / `join` (two PCs, direct), `
 - Kept byte-identical for compatibility with his players: the seed-share strings
   (`game=1.0.0` in `laonline_seed_share.h`, `laonline_seed.cpp`'s schema).
 
+- **After the merge with upstream's develop** (2026-12-23):
+  - Seed tables (pots, bushes, quick pickups, tracker, flags) through the seed's record (`runtime/rando/seed.h`): V15.2
+    opened the `*.tsv` files, which seeds made since `seed.json` don't have, so nothing in the world was shared.
+  - "Share the world" uses up a spot for everyone only when everyone gets what lies there; Small Keys as in
+    `docs/laonline-protocol.md` 5.5. The sword / shield / bracelet level cap counts what the seed starts with.
+    `tools/coop_tests/online_late.sh`.
+  - The mode is the one this start plays (`laonline_launch_choice`), not the saved setting; the co-op part sets itself up
+    again when it changes. Pickups and death notices from every player id.
+  - Rupees refused for want of the wallet, and the wallet itself, are not reported to the team: each player finds his own.
+  - This PC's own other players are recognised by name in JOIN, before their connection knows its id: no "joined" notice.
+
 ## Where it meets the game and the rest of the build
 
 Every call from the rest of the game into online play is behind `laonline_configured()` (in game code

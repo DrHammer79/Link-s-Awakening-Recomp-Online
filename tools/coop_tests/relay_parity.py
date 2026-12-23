@@ -231,16 +231,29 @@ def scenario(port, log):
 
     # a seed
     data = bytes((i * 7) & 255 for i in range(10000))
+    room = session(port, 1, name=b'Alice', mode=2)
+    log('host a randomizer session', 'svc', room)
+    _, _, s_tok, s_pw, s_lobby = parse_session(room)
+
+    def offer(name, lobby, password):
+        return (b'\x16\x01' + s8(name) + s8(lobby) + s8(password) + bytes(32) + struct.pack('<I', len(data)) +
+                hashlib.sha256(data).digest())
+    log('seed upload, no such room', 'up', one_shot(port, offer(b'Alice', b'L.rando', b'pw')))
+    log('seed upload, not a member', 'up', one_shot(port, offer(b'Mallory', s_lobby, s_pw)))
+    log('seed upload, wrong password', 'up', one_shot(port, offer(b'Alice', s_lobby, b'no')))
     up = Client(port)
-    up.send(b'\x16\x01' + s8(b'Alice') + s8(b'L.rando') + s8(b'pw') + bytes(32) + struct.pack('<I', len(data)) +
+    up.send(b'\x16\x01' + s8(b'Alice') + s8(s_lobby) + s8(s_pw) + bytes(32) + struct.pack('<I', len(data)) +
             hashlib.sha256(data).digest())
     log('seed upload starts', 'up', up.frames())
     for i in range(0, len(data), 3000):
         up.send(b'\x17' + data[i:i + 3000])
     up.send(b'\x18')
     log('seed upload', 'up', up.frames())
-    log('seed download, wrong password', 'down', one_shot(port, b'\x16\x00' + s8(b'Bob') + s8(b'L.rando') + s8(b'no')))
-    log('seed download', 'down', one_shot(port, b'\x16\x00' + s8(b'Bob') + s8(b'L.rando') + s8(b'pw')))
+    log('seed download, wrong password', 'down', one_shot(port, b'\x16\x00' + s8(b'Bob') + s8(s_lobby) + s8(b'no')))
+    log('seed download', 'down', one_shot(port, b'\x16\x00' + s8(b'Bob') + s8(s_lobby) + s8(s_pw)))
+    log('the randomizer room left', 'svc', session(port, 7, s_lobby[4:10], token=s_tok, name=b'Alice', mode=2))
+    session(port, 0)  # (the next request clears what the room left behind)
+    log('seed download, room gone', 'down', one_shot(port, b'\x16\x00' + s8(b'Bob') + s8(s_lobby) + s8(s_pw)))
 
 
 def record(cmd, port):

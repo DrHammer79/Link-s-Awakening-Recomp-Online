@@ -3,6 +3,7 @@
 #include "laonline_checks.h"
 #include "../hle.h"
 #include "../rando.h"
+#include "../rando/seed.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -17,15 +18,16 @@ static int bit(const unsigned char *b,int i){return i>=0&&i<LIMIT&&((b[i>>3]>>(i
 static void put(unsigned char *b,int i){b[i>>3]|=1u<<(i&7);}
 RT_ON_RESET(laonline_checks_reset){pthread_mutex_lock(&mx);memset(allowed,0,sizeof allowed);memset(found,0,sizeof found);memset(team,0,sizeof team);memset(sent,0,sizeof sent);have=cap=query=hello=0;pthread_mutex_unlock(&mx);}
 void laonline_checks_load(void){
- const char *dir=rando_seed_dir();if(!dir)return;char path[1200],line[4096];snprintf(path,sizeof path,"%s/tracker.tsv",dir);FILE *f=fopen(path,"rb");if(!f)return;
+ // (LAS Recomp Co-Op's port: the seed's record - seed.json, or tracker.tsv in an older seed)
+ char line[4096];RandoText t;if(!rando_seed_dir()||!rando_text_open(&t,"tracker"))return;
  unsigned char table[BYTES]={0};int count=0;
- while(fgets(line,sizeof line,f)){
+ while(rando_text_gets(line,sizeof line,&t)){
   if(line[0]!='C'||line[1]!='\t')continue;char *p=line;int col=0;
   while(*p&&col<5){if(*p++=='\t')col++;}if(col!=5)continue;
   char *end;long flag=strtol(p,&end,10);if(end==p||(*end!='\t'&&*end!='\r'&&*end!='\n'&&*end)||flag<0||flag>=LIMIT)continue;
   if(!bit(table,flag)){put(table,flag);count++;}
  }
- fclose(f);pthread_mutex_lock(&mx);memcpy(allowed,table,sizeof table);have=count>0;pthread_mutex_unlock(&mx);
+ pthread_mutex_lock(&mx);memcpy(allowed,table,sizeof table);have=count>0;pthread_mutex_unlock(&mx);
  LOG("[laonline] M7 shared tracker allowlist: %d exact-seed check flags\n",count);
 }
 void laonline_checks_transport(int on){(void)on;pthread_mutex_lock(&mx);cap=query=hello=0;memset(sent,0,sizeof sent);memset(team,0,sizeof team);pthread_mutex_unlock(&mx);}

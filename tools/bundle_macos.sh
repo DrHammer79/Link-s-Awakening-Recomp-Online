@@ -43,18 +43,15 @@ if nm "$EXE" | grep ' _sentry_init$' >/dev/null; then
 fi
 # Sparkle: the framework as released (its own ad-hoc signatures kept: ditto), the feed of this build's channel, and
 # the update key's public half (runtime/update.cpp UPDATE_PUBLIC_KEY, hex there, base64 here). Until the key exists
-# (all zeros) the app gets no feed and Sparkle stays off.
+# (all zeros), or without LARECOMP_SPARKLE_FEED_URL, the app gets no feed and Sparkle stays off.
 tools/fetch_sparkle.sh
 ditto build/sparkle/Sparkle.framework "$C/Frameworks/Sparkle.framework"
 cp build/sparkle/LICENSE "$C/Resources/Sparkle-LICENSE.txt"
 UPDATE_KEY=$(sed -n 's/^#define UPDATE_PUBLIC_KEY "\([0-9a-f]\{64\}\)"/\1/p' runtime/update.cpp)
 [ -n "$UPDATE_KEY" ] || { echo "no UPDATE_PUBLIC_KEY in runtime/update.cpp"; exit 1; }
 SPARKLE_KEYS=
-if [ "$UPDATE_KEY" != "$(printf '%064d' 0)" ]; then
-    case $TAG in
-        nightly-*) FEED=https://github.com/peiikai/LASRecomp/releases/download/nightly/appcast-macOS.xml ;;
-        *) FEED=https://github.com/peiikai/LASRecomp/releases/latest/download/appcast-macOS.xml ;;  # (GitHub's "latest" release: keep it the newest version, release.yml)
-    esac
+if [ -n "${LARECOMP_SPARKLE_FEED_URL:-}" ] && [ "$UPDATE_KEY" != "$(printf '%064d' 0)" ]; then
+    FEED=${LARECOMP_SPARKLE_FEED_URL:-}  # (this fork has no feed of its own: upstream's would replace it with a build without co-op)
     ED_KEY=$(printf '%s' "$UPDATE_KEY" | xxd -r -p | base64)
     # (SUEnableAutomaticChecks false: Sparkle's own schedule off and no permission prompt; the app checks once at launch)
     SPARKLE_KEYS="<key>SUFeedURL</key><string>$FEED</string>

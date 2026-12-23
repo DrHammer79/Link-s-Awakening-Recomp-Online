@@ -7,6 +7,9 @@
 Module g_modules[4];
 int g_nmodules;
 
+// the main module's size in memory (runtime/rando.c: a seed's patches stay inside it); 0 before it is loaded
+uint64_t loader_main_size(void) { return g_nmodules && g_modules[0].base == MAIN_BASE ? g_modules[0].size : 0; }
+
 enum { DT_NULL = 0, DT_PLTRELSZ = 2, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
        DT_JMPREL = 23, DT_INIT_ARRAY = 25, DT_FINI_ARRAY = 26, DT_INIT_ARRAYSZ = 27, DT_FINI_ARRAYSZ = 28 };
 enum { R_ABS64 = 257, R_GLOB_DAT = 1025, R_JUMP_SLOT = 1026, R_RELATIVE = 1027 };

@@ -75,7 +75,7 @@ u16 containers, u8 songs, u8 upgrades, u8 sensor, u8 leaves, u8 dungeon[9], u8 f
 1. **Connect** (`laonline.c:1187-1218`). On resolve / connect failure: status "cannot connect", retry in 5 s.
 2. **HELLO** is the first frame (`laonline.c:1219-1236`).
 3. **Before WELCOME** the client may already send `PING` frames carrying the story query
-   (`0x4c414f67`) and, when a Randomizer seed with `tracker.tsv` is loaded, the checks query
+   (`0x4c414f67`) and, when a Randomizer seed with a tracker table is loaded, the checks query
    (`0x4c414f59`): the co-op send loop is not gated on the welcome (`laonline.c:1363-1368`,
    `laonline_story.c:36`, `laonline_checks.c:40`). Nothing else goes out before WELCOME.
 4. **WELCOME** accepted -> status "joined" (`laonline.c:1078-1083`), toast "`<own name>` joined the session"
@@ -149,7 +149,7 @@ WELCOME came first (`laonline.c:1024-1040`), but the V12 flags are cleared by WE
 | `0x0F` | MAP_ANCHOR | `MapAnchor` (17) | right after a STATE: first time, then on change | MAP reply | `laonline.c:1342-1348` |
 | `0x10` | CHAT | `u64 seq, u16 n, n bytes UTF-8` | player sends a line (queue of 8) | CHAT reply and WELCOME | `laonline_chat.c:47-50` |
 | `0x11` | TYPING | `u8 on` (0/1) | on change, and every 1.5 s while typing | CHAT reply | `laonline_chat.c:46`, `51` |
-| `0x12` | CHECK | kind 0: `u8 0` (hello) / kind 1: `u8 1, u16 flag` | hello once, then each newly collected tracker check flag once per connection | CHECK reply, COOP_READY, seed `tracker.tsv` | `laonline_checks.c:38-48` |
+| `0x12` | CHECK | kind 0: `u8 0` (hello) / kind 1: `u8 1, u16 flag` | hello once, then each newly collected tracker check flag once per connection | CHECK reply, COOP_READY, the seed's tracker table | `laonline_checks.c:38-48` |
 | `0x13` | REWARD | kind 0: `u8 0` (request replay) / kind 1: `u8 1, u16 item, i16 index, u16 map, u16 room` (publish) / kind 2: `u8 2, u16 item, i16 index, u8 status` (ack) | see 5.4 | REWARD reply, COOP_READY | `laonline_coop.c:243-251` |
 | `0x14` | WORLD | `u8 required, seed digest (32), str seed_id` | once per connection | WORLD reply, seed known | `laonline_coop.c:239-240` |
 | `0x15` | SEED_META | separate short connection, section 6 | launcher only (no caller in this build) | - | `laonline.c:1113-1163` |
@@ -238,7 +238,7 @@ Then each client's STATE `1c 00 02 <27 bytes>` goes to the other as `1d 00 84 <s
 
 ### 5.3 Co-op world gate [code]
 
-When the setting `laonline_play_mode == 2` (`laonline_coop.c:174`), the client sends **no STATE**, no
+In a Co-op Randomizer start (`laonline_launch_choice() == 2`, `laonline_coop_initialize`; V15.2 read the setting `laonline_play_mode`), the client sends **no STATE**, no
 COOP_SETUP and no V12 progress until WORLD_RESULT status 1 arrives (`laonline.c:1299`, `laonline_coop.c:63`,
 `224`, `laonline_v12.c:702`): the relay must answer the WORLD query and the WORLD frame. With other settings the
 WORLD frame is still sent (if the WORLD reply came) but nothing waits for the result.
@@ -269,6 +269,16 @@ WORLD frame is still sent (if the WORLD reply came) but nothing waits for the re
 FLAG_SET flags: the 307 story flags of `laonline_v12_flags.h` (< 2048), boss / mini-boss soul flags of the seed
 (extended, >= 2048, < 65536 accepted), and "world" flags (pots, bushes, pickups, chests, dungeon `KeyGet_*`;
 < 8192) (`laonline_v12.c:313-318`, `813-839`). The receiver applies only flags in its own lists.
+
+Which world flags are on the list, and when they are applied, is the client's own rule (`world_load`, `take_flag`; not
+V15.2's, whose list came out empty for a seed made since `seed.json`):
+
+- A spot is on it only if every player gets what the seed put there. Trade items, tunics, medicine, the mushroom,
+  chamber stones, pets, the wallet and Triforce pieces are not shared, so their spots stay for each player. Without the
+  seed's placements (`seed.json`, or an older seed's `spoiler.txt`) only pots, bushes and `KeyGet_*` are on it.
+- A Small Key reaches only players online when it is picked up (PICKUP is not replayed). So a Small Key's flag is applied
+  when it comes as FLAG_SET, not from WELCOME, and the keys a save already had when it connected are not sent.
+- Flags that come before the seed's list has been read are kept and sorted then, as WELCOME's.
 
 ITEM_GET keys (`laonline_v12.c:46-51`): `0x7100+bit` item bits 2..15, `0x7120+bit` upgrades 3..5, `0x7130` sensor,
 `0x7140+bit` golden leaves 0..4 (value 1 each); `0x7150` trading step 1..14 (Story Co-op); `0x7160+f` level 1/2
@@ -387,6 +397,9 @@ Both like section 6a: a connection of their own, one frame each way, the answer'
 Sent by the game (`runtime/laonline_seed_transfer.cpp`, started by the Online page), each transfer on a connection of its own; the frames as in section 1, a frame's body at most 4096 bytes.
 `credentials` = `str name, str lobby (the room's, 26 bytes at most, + ".rando"), str password`.
 
+- **Who may** (this fork's relays, `runtime/laonline_host.cpp` and `tools/laonline_relay.py`): an upload only from a
+  member of that Co-op Randomizer room - its lobby, its password and a member's name - else the answer is `9D 00`. The
+  package is dropped once the room is gone and nobody plays in its lobby. A download needs the password.
 - **Upload** (the host's game): `16, 01, credentials, world checksum (32), u32 size, sha256 (32)`; the relay answers
   `9D 01` (go on), then `17, data` chunks of 4000 bytes, then `18`; the relay answers `9D 01` when the size and
   sha256 match (the package kept for that lobby), anything else = refused.
@@ -413,7 +426,7 @@ answers within 1.5 s (an answer from one of the PC's own addresses as 127.0.0.1)
 |---|---|---|
 | 1 | Accepts HELLO first; answers with WELCOME (or ERROR). The client sends no STATE before an accepted WELCOME | [code] `laonline.c:1299` |
 | 2 | Assigns each connection a player id 0..99, unique in the lobby, sent as WELCOME byte 1 | [code] |
-| 3 | A lobby holds 4 players, Global 100 [relay]. Low ids: the lowest free one from 0. Pickup events are only accepted from ids < 8 and death notices from ids < 4 (`laonline_coop.c:269`, `laonline_death.c:49`) | [inferred] |
+| 3 | A lobby holds 4 players, Global 100 [relay]. Low ids: the lowest free one from 0. Pickup events and death notices are accepted from every id < 100 (V15.2: pickups from ids < 8, deaths from ids < 4) | [inferred] |
 | 4 | WELCOME lists every other player already in the lobby (id, name, colour from their HELLO or latest PROFILE) | [code] format; [inferred] contents |
 | 5 | Sends PLAYER_JOIN for the newcomer to everyone already there; extra JOINs for present players are harmless | [inferred]; harmlessness [code] `laonline_session.h:124-128` |
 | 6 | Sends PLAYER_LEAVE to the others when a connection closes, before reusing that id | [inferred] |

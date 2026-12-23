@@ -48,8 +48,8 @@ static void inventory_view_sample(void){
 
 static int snapshot_seen,progress_warning;
 static uint64_t sequence,last_sample,last_reward_replay;
-static uint64_t received_sequence[8];
-void laonline_coop_peer_left(int id){if(id<0||id>=8)return;pthread_mutex_lock(&lock);received_sequence[id]=0;pthread_mutex_unlock(&lock);}
+static uint64_t received_sequence[LAO_PLAYERS];
+void laonline_coop_peer_left(int id){if(id<0||id>=LAO_PLAYERS)return;pthread_mutex_lock(&lock);received_sequence[id]=0;pthread_mutex_unlock(&lock);}
 static uint16_t map_id=0xffff,room_id=0xffff;
 static int dungeon_index=-1;
 static uint16_t map_snapshot=0xffff;static int dungeon_map_visible;
@@ -168,10 +168,14 @@ RT_ON_RESET(laonline_coop_reset) {
  applying=0;last_sample=0;dungeon_map_visible=0;map_snapshot=0xffff;reward_local_n=reward_send_n=reward_in_n=reward_ack_n=0;advanced_cap=bootstrap_due=0;equipment_cap=0;reward_cap=reward_request=0;
 }
 void laonline_coop_initialize(int on,const char *name) {
- if(initialized)return; initialized=1;enabled=on;
+ // LAS Recomp Co-Op's port: again when online co-op is switched on or off, or to another mode, without a restart
+ extern int laonline_launch_choice(void);int required=laonline_launch_choice()==2;
+ if(initialized&&enabled==on&&world_required==required)return;
+ initialized=1;enabled=on;
+ pthread_mutex_lock(&lock);world_required=required;pthread_mutex_unlock(&lock);
  if(!on)return;
  laonline_checks_load();
- world_required=g_settings.laonline_play_mode==2;world_seed_id[0]=0;
+ world_seed_id[0]=0;
  const char *dir=rando_seed_dir();if(dir){char path[1024];snprintf(path,sizeof path,"%s/seed_id.txt",dir);FILE *f=fopen(path,"rb");if(f){fgets(world_seed_id,sizeof world_seed_id,f);fclose(f);world_seed_id[strcspn(world_seed_id,"\r\n")]=0;for(char *p=world_seed_id;*p;p++)if(*p>='a'&&*p<='z')*p-=32;}}
  unsigned char identity[32];int ok=laonline_seed_identity(identity);
  pthread_mutex_lock(&lock);seed_ok=ok;if(ok)memcpy(seed,identity,32);pthread_mutex_unlock(&lock);
@@ -266,7 +270,7 @@ void laonline_coop_message(const uint8_t *b,size_t n,const char *name) {
  } else if(ready && b[0]==LAO_COOP_SNAPSHOT && n==1+sizeof(LaoCoopInventory)) {
   LaoCoopInventory inv;memcpy(&inv,b+1,sizeof inv);
   if(lao_coop_inventory_valid(&inv)){remote=inv;snapshot_seen=1;}
- } else if(ready && b[0]==LAO_COOP_EVENT && n==2+sizeof(LaoPickup) && b[1]<8 && name && name[0]) {
+ } else if(ready && b[0]==LAO_COOP_EVENT && n==2+sizeof(LaoPickup) && b[1]<LAO_PLAYERS && name && name[0]) {
   LaoPickup p;memcpy(&p,b+2,sizeof p);
   if(lao_pickup_valid(&p) && lao_pickup_name(p.item) && p.seq>received_sequence[b[1]] && in_n<QUEUE) {
    received_sequence[b[1]]=p.seq;

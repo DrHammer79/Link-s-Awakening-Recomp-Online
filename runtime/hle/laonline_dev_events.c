@@ -5,6 +5,8 @@
 #include "../game_addresses.h"
 #include "../settings.h"
 #include "../rando.h"
+#include "../rando/seed.h"
+extern int laonline_launch_choice(void);
 #include "laonline_item_rules.h"
 #include "laonline_reward_rules.h"
 #include <stdio.h>
@@ -48,8 +50,8 @@ void lao_dev_tick(uint64_t frame){if(!usable()){if(!waiting_logged){const char *
  if(frame&&frame%3600==0)dev_events_emit("LOGGER","GAMEPLAY_OBSERVER_ACTIVE","Read-only gameplay observation running",0,0,0,0,"RECORDING","LOCAL",0);
  if(suspended){dev_events_emit("SCENE","GAMEPLAY_RESUMED","State observation resumes",0,0,0,1,"OBSERVED","LOCAL",0);suspended=0;}
  if(frame%6&&sampled&&!npending)return;unsigned char *s=(unsigned char *)(uintptr_t)GA(LIVE_SAVE);
- if(!sampled){char name[80]="Player",seed[180]="none";FILE *f=fopen("laonline.ini","rb");if(f){char line[256];while(fgets(line,sizeof line,f))if(sscanf(line,"name = %16[^;\r\n]",name)==1)break;fclose(f);}const char *dir=rando_seed_dir();nseed_names=0;if(dir){char p[1200];snprintf(p,sizeof p,"%s/flags.tsv",dir);f=fopen(p,"rb");if(f){char line[256];while(nseed_names<2048&&fgets(line,sizeof line,f)){int id;char label[80];if(sscanf(line,"%79[^\t]\t%d",label,&id)==2&&id>=0&&id<45056){seed_names[nseed_names].id=id;snprintf(seed_names[nseed_names++].name,80,"%s",label);}}fclose(f);}snprintf(p,sizeof p,"%s/seed_id.txt",dir);f=fopen(p,"rb");if(f){fgets(seed,sizeof seed,f);seed[strcspn(seed,"\r\n")]=0;fclose(f);}}
- const char *mode=g_settings.laonline_play_mode==0?"VANILLA":g_settings.laonline_play_mode==2?"CO-OP RANDOMIZER":g_settings.laonline_play_mode==3?"GLOBAL ONLINE":"STORY CO-OP";dev_events_context(mode,name,seed);dev_events_emit("SCENE","GAMEPLAY_STATE_BASELINE","Loaded save; baseline is not a new grant",0,0,0,0,"OBSERVED","LOCAL",0);
+ if(!sampled){char name[80]="Player",seed[180]="none";FILE *f=fopen("laonline.ini","rb");if(f){char line[256];while(fgets(line,sizeof line,f))if(sscanf(line,"name = %16[^;\r\n]",name)==1)break;fclose(f);}const char *dir=rando_seed_dir();nseed_names=0;if(dir){char p[1200];RandoText t;if(rando_text_open(&t,"flags")){char line[256];while(nseed_names<2048&&rando_text_gets(line,sizeof line,&t)){int id;char label[80];if(sscanf(line,"%79[^\t]\t%d",label,&id)==2&&id>=0&&id<45056){seed_names[nseed_names].id=id;snprintf(seed_names[nseed_names++].name,80,"%s",label);}}}snprintf(p,sizeof p,"%s/seed_id.txt",dir);f=fopen(p,"rb");if(f){fgets(seed,sizeof seed,f);seed[strcspn(seed,"\r\n")]=0;fclose(f);}}
+ int launch=laonline_launch_choice();const char *mode=launch==0?"VANILLA":launch==2?"CO-OP RANDOMIZER":launch==3?"GLOBAL ONLINE":"STORY CO-OP";dev_events_context(mode,name,seed);dev_events_emit("SCENE","GAMEPLAY_STATE_BASELINE","Loaded save; baseline is not a new grant",0,0,0,0,"OBSERVED","LOCAL",0);
  memset(old_flags,0,sizeof old_flags);for(int i=0;i<45056;i++)if(flags_ext_get(i))old_flags[i>>3]|=1u<<(i&7);memcpy(old_dungeons,s+0xe0,sizeof old_dungeons);memcpy(old_inventory,s+0x5540,sizeof old_inventory);sampled=1;
  }else{
  for(int i=0;i<45056;i++){int before=!!(old_flags[i>>3]&(1u<<(i&7))),after=flags_ext_get(i);if(before!=after){dev_events_emit("STORY_FLAG","FLAG_CHANGED_OBSERVED",flag_name(i),i,0,before,after,"SAVE_PENDING_CAUSE_NOT_PROVEN","LOCAL_STATE",0);if(after)old_flags[i>>3]|=1u<<(i&7);else old_flags[i>>3]&=~(1u<<(i&7));}}

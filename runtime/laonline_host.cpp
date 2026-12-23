@@ -472,6 +472,7 @@ public:
     // ---------------------------------------------------------------- the session service (0x30)
     std::map<Bytes, std::unique_ptr<Room>> rooms;
     int room_serial = 0;
+    std::map<Bytes, Seed> seeds;  // a Co-op Randomizer room's lobby -> its seed (seed_transfer)
 
     void prune() {
         double now = now_s();
@@ -495,6 +496,23 @@ public:
             if (!hosted) r.members[0].host = true, r.host = r.members[0].name;
             ++it;
         }
+        // a seed goes with its room (kept while someone still plays in the lobby)
+        for (auto s = seeds.begin(); s != seeds.end();) {
+            bool used = false;
+            for (auto &x : rooms) used |= x.second->lobby() == s->first && x.second->password == s->second.password;
+            auto L = lobbies.find(s->first);
+            used |= L != lobbies.end() && !L->second->players.empty();
+            if (used) ++s;
+            else s = seeds.erase(s);
+        }
+    }
+    bool seed_member(const Bytes &lobby, const Bytes &password, const Bytes &name) {  // in that Co-op Randomizer room
+        for (auto &x : rooms) {
+            const Room &r = *x.second;
+            if (r.mode != 2 || r.lobby() != lobby || r.password != password) continue;
+            for (const Member &m : r.members) if (m.name == name) return true;
+        }
+        return false;
     }
     Bytes new_code() {
         static const char *letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -687,7 +705,7 @@ public:
     }
 
     // ---------------------------------------------------------------- a Co-op Randomizer room's seed (0x16 / 0x17 / 0x18)
-    std::map<Bytes, Seed> seeds;  // lobby -> its seed, given only with the uploader's password
+    // Taken only from a member of the room (its lobby, password and his name), given only with the password.
     bool seed_transfer(Conn *c, const Bytes &b) {
         In r(b, 1);
         int kind = r.u8();
@@ -697,6 +715,13 @@ public:
             uint32_t size = r.u32();
             Bytes digest = r.take(32);
             if (size > SEED_MAX) return false;
+            prune();
+            if (!seed_member(lobby, password, name)) {
+                log("seed upload %s by %s: not in that room", printable(lobby).c_str(), printable(name).c_str());
+                c->send(one(0x9d) + one(0));
+                c->closing = true;
+                return true;
+            }
             c->uploading = true, c->up_name = name, c->up_lobby = lobby, c->up_password = password;
             c->up_size = size, c->up_digest = digest;
             c->send(one(0x9d) + one(1));
@@ -728,7 +753,7 @@ public:
         h.add(c->up_data.data(), c->up_data.size());
         std::string sent;
         for (unsigned char x : c->up_digest) { char t[3]; snprintf(t, sizeof t, "%02x", x); sent += t; }
-        bool good = c->up_data.size() == c->up_size && h.finish() == sent;
+        bool good = c->up_data.size() == c->up_size && h.finish() == sent && seed_member(c->up_lobby, c->up_password, c->up_name);
         if (good) seeds[c->up_lobby] = Seed{c->up_password, c->up_data, c->up_digest};
         log("seed upload %s by %s: %u bytes%s", printable(c->up_lobby).c_str(), printable(c->up_name).c_str(), c->up_size,
             good ? "" : " REJECTED");

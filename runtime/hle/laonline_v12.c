@@ -21,6 +21,8 @@
 #include "../settings.h"
 #include "../dev_events.h"
 #include "../platform.h"
+#include "../rando/seed.h"
+#include "../../third_party/yyjson/yyjson.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -153,11 +155,17 @@ static void world_note(int f, int kind, const char *level) {
 }
 static uint8_t world_is[WORLD_FLAGS / 8], world_sent[WORLD_FLAGS / 8];
 /* V15.1 (Mr. Cursey: "We randomly received Noble's Sword, and none of us picked up a second sword"): where this seed put
- * each bracelet / shield / sword (spoiler.txt + tracker.tsv). When every one of those places is a shared world spot, the
+ * each bracelet / shield / sword (world_checks). When every one of those places is a shared world spot, the
  * team's level can be no higher than the number of those places already used in this world - one sword taken twice
  * (the same chest opened in two worlds, or one pickup counted at two places) can't make a Noble Sword any more. */
 static int prog_flags[3][4], prog_nflags[3], prog_known[3];
-static uint32_t world_in[1024]; static unsigned world_n;
+static uint32_t world_in[WORLD_FLAGS]; static unsigned world_n;  /* (room for each flag once: world_queued) */
+static uint8_t world_queued[WORLD_FLAGS / 8];
+/* (LAS Recomp Co-Op's port) Flags the relay sent before this seed's list was read (WELCOME, for a player who joins
+ * late, arrives before the first progress_tick): kept, and sorted once world_load has the list. */
+static uint8_t world_pending[WORLD_FLAGS / 8]; static int world_listed;
+static int world_keys_seen;  /* 0: a new connection or list - the keys taken before it are not news (progress_tick) */
+static atomic_int held_drop;  /* a new connection: the game thread forgets the flags held for the last session */
 static char world_dir[512]; static int world_count;
 static int16_t item_in[K_END - K_ITEMS], item_sent[K_END - K_ITEMS];
 static int relay_v12, relay_pvp135, relay_pvpko, relay_ending, relay_pvpcoop, welcome_seen;
@@ -216,7 +224,8 @@ static void reset_connection_state(void) {  /* caller holds mx */
     memset(flag_in, 0, sizeof flag_in); memset(flag_sent, 0, sizeof flag_sent);
     memset(item_in, 0, sizeof item_in); memset(item_sent, 0, sizeof item_sent);
     ext_n = 0; memset(soul_sent, 0, sizeof soul_sent);
-    world_n = 0; memset(world_sent, 0, sizeof world_sent);
+    world_n = 0; memset(world_sent, 0, sizeof world_sent); memset(world_queued, 0, sizeof world_queued);
+    memset(world_pending, 0, sizeof world_pending); world_keys_seen = 0; atomic_store(&held_drop, 1);
     out_head = out_count = 0; memset(hit_n, 0, sizeof hit_n); welcome_seen = 1; relay_v12 = 0; relay_pvp135 = 0; relay_pvpko = 0; relay_ending = 0; relay_pvpcoop = 0; tot_known = 0;
     atomic_store(&pvp_sent_state, -1);
     for (int i = 0; i < LAO_PLAYERS; i++) atomic_store(&pvp_peer[i], 0);
@@ -236,82 +245,151 @@ extern const char *rando_seed_dir(void);
 static const int k_keyget[] = {776, 787, 788, 807, 813, 818, 820, 822, 825, 830, 833, 881, 898, 899, 951, 955, 965, 967, 969, 971, 1012, 1014};
 static int keyget_flag(uint32_t f) { for (unsigned i = 0; i < sizeof k_keyget / sizeof *k_keyget; i++) if ((uint32_t)k_keyget[i] == f) return 1; return 0; }
 static int world_flag(uint32_t f) { return f < WORLD_FLAGS && ((world_is[f >> 3] >> (f & 7)) & 1); }
+/* (LAS Recomp Co-Op's port) What the seed put at a check decides whether its spot is shared. A spot used up for
+ * everyone must hold something everyone gets: trade items, tunics, pets, the wallet, Triforce pieces and the like stay
+ * with the one who found them, so their spots stay there for each player. A Small Key reaches only the players who are
+ * online when it's found (laonline_coop.c), so its spot is used up only by a flag that comes in live (take_flag). */
+enum { SPOT_UNKNOWN, SPOT_SHARED, SPOT_OWN, SPOT_KEY };
+static uint8_t world_spot[WORLD_FLAGS];
+static int world_key(uint32_t f) { return f < WORLD_FLAGS && (world_spot[f] == SPOT_KEY || (world_spot[f] == SPOT_UNKNOWN && keyget_flag(f))); }
+static int spot_of(const char *item) {
+    static const char *const same[] = {"sword", "shield", "bracelet", "bow", "hookshot", "boomerang", "rod", "shovel", "feather", "boots",
+        "ocarina", "flippers", "powder", "bomb", "bombs", "bottle", "tail-key", "slime-key", "angler-key", "face-key", "bird-key",
+        "full-moon-cello", "conch-horn", "sea-lilys-bell", "surf-harp", "wind-marimba", "coral-triangle", "evening-calm-organ", "thunder-drum",
+        "heart-piece", "heart-container", "seashell", "golden-leaf", "shell-sensor", "bomb-capacity", "arrow-capacity", "powder-capacity"};
+    static const char *const start[] = {"nightmare-key-D", "map-D", "compass-D", "stone-beak-D", "song-", "rupee-"};
+    if (!item || !item[0]) return SPOT_UNKNOWN;
+    if (!strncmp(item, "key-D", 5)) return SPOT_KEY;
+    for (unsigned i = 0; i < sizeof same / sizeof *same; i++) if (!strcmp(item, same[i])) return SPOT_SHARED;
+    for (unsigned i = 0; i < sizeof start / sizeof *start; i++) if (!strncmp(item, start[i], strlen(start[i]))) return SPOT_SHARED;
+    size_t n = strlen(item);
+    return n > 5 && !strcmp(item + n - 5, "-trap") ? SPOT_SHARED : SPOT_OWN;
+}
 static void world_add(int f) {
-    if (f < 1 || f >= WORLD_FLAGS || world_flag((uint32_t)f)) return;
+    if (f < 1 || f >= WORLD_FLAGS || world_flag((uint32_t)f) || world_spot[f] == SPOT_OWN) return;
     for (int i = 0, s; (s = souls_flag_at(i)) >= 0; i++) if (s == f) return;            /* souls: own setting */
     for (size_t i = 0; i < LAO_V12_STORY_COUNT; i++) if (lao_v12_story_flags[i] == f) return;  /* story: own setting */
     world_is[f >> 3] |= (uint8_t)(1u << (f & 7)); world_count++;
+}
+static void take_flag(uint32_t flag, int live);
+/* the list is read: the flags that came before it (caller holds mx) */
+static void world_take_pending(void) {
+    static uint8_t p[sizeof world_pending];
+    world_listed = 1;
+    memcpy(p, world_pending, sizeof p); memset(world_pending, 0, sizeof world_pending);
+    for (int f = 0; f < WORLD_FLAGS; f++) if ((p[f >> 3] >> (f & 7)) & 1) take_flag((uint32_t)f, 0);
+}
+static const char *const k_prog_seed[3] = {"bracelet", "shield", "sword"};  /* (k_prog order) */
+static int prog_start[3];  /* how many of each the seed starts the player with */
+/* Every check of the seed (the tracker table's "C" rows): name, flag, kind, place - and what the seed put there, from
+ * its decisions, or from spoiler.txt in an older seed's folder ("" if neither tells). Also fills prog_start. */
+typedef struct { char name[40], item[40]; int flag, kind; char where[40]; } WorldCheck;
+static int world_checks(const char *dir, WorldCheck *c, int cap) {
+    int n = 0;
+    RandoText t;
+    char line[512];
+    if (rando_text_open(&t, "tracker"))
+        while (n < cap && rando_text_gets(line, sizeof line, &t)) {
+            char *col[8] = {0}; int k = 0;
+            for (char *s = line; k < 8 && s;) { col[k++] = s; s = strpbrk(s, "\t\n"); if (s) *s++ = 0; }
+            if (k < 8 || strcmp(col[0], "C")) continue;
+            snprintf(c[n].name, sizeof c[n].name, "%s", col[1]); snprintf(c[n].where, sizeof c[n].where, "%s", col[7]);
+            c[n].item[0] = 0; c[n].flag = atoi(col[5]);
+            c[n].kind = !strcmp(col[6], "chest") ? 6 : !strcmp(col[6], "heart") ? 7 : !strcmp(col[6], "shell") ? 8 : !strcmp(col[6], "other") ? 9 : 0;
+            n++;
+        }
+    memset(prog_start, 0, sizeof prog_start);
+    size_t len = 0;
+    char *json = rando_seed_decisions_json(rando_seed(), &len);
+    yyjson_doc *doc = json ? yyjson_read(json, len, 0) : NULL;
+    yyjson_val *placed = yyjson_obj_get(yyjson_doc_get_root(doc), "placements"), *starts = yyjson_obj_get(yyjson_doc_get_root(doc), "starting-items"), *v;
+    size_t i, max;
+    if (yyjson_is_obj(placed)) {
+        for (int k = 0; k < n; k++) { const char *item = yyjson_get_str(yyjson_obj_get(placed, c[k].name)); if (item) snprintf(c[k].item, sizeof c[k].item, "%s", item); }
+        yyjson_arr_foreach(starts, i, max, v)
+            for (int fm = 0; fm < 3; fm++) if (yyjson_equals_str(v, k_prog_seed[fm])) prog_start[fm]++;
+    } else {
+        char path[640]; snprintf(path, sizeof path, "%s/spoiler.txt", dir);
+        FILE *f = fopen(path, "r");
+        while (f && fgets(line, sizeof line, f)) {
+            char name[48], item[48];
+            if (line[0] != ' ' || sscanf(line, " %47[^:]: %47[^[ \t\r\n]", name, item) != 2) continue;
+            for (int k = 0; k < n; k++) if (!strcmp(c[k].name, name)) { snprintf(c[k].item, sizeof c[k].item, "%.39s", item); break; }
+        }
+        if (f) fclose(f);
+    }
+    yyjson_doc_free(doc); free(json);
+    return n;
 }
 static void world_load(void) {  /* game thread; re-reads when the seed folder changes */
     const char *dir = rando_seed_dir();
     if (!dir) dir = "";
     if (world_count && !strcmp(dir, world_dir)) return;
     pthread_mutex_lock(&mx);
-    memset(world_is, 0, sizeof world_is); memset(world_sent, 0, sizeof world_sent); world_count = 0; world_n = 0;
+    memset(world_is, 0, sizeof world_is); memset(world_sent, 0, sizeof world_sent); world_count = world_keys_seen = 0;
+    /* (flags queued under the last list are sorted again under this one) */
+    for (unsigned i = 0; i < world_n; i++) world_pending[world_in[i] >> 3] |= (uint8_t)(1u << (world_in[i] & 7));
+    world_n = 0; memset(world_queued, 0, sizeof world_queued); memset(world_kind, 0, sizeof world_kind);
+    memset(prog_nflags, 0, sizeof prog_nflags); memset(prog_known, 0, sizeof prog_known);
     snprintf(world_dir, sizeof world_dir, "%s", dir);
+    static WorldCheck check[2048];
+    int checks = dir[0] ? world_checks(dir, check, 2048) : 0;
+    memset(world_spot, 0, sizeof world_spot);
+    for (int i = 0; i < checks; i++) if (check[i].flag > 0 && check[i].flag < WORLD_FLAGS) world_spot[check[i].flag] = (uint8_t)spot_of(check[i].item);
     for (unsigned i = 0; i < sizeof k_keyget / sizeof *k_keyget; i++) { world_add(k_keyget[i]); world_note(k_keyget[i], 5, "a dungeon"); }
-    if (!dir[0]) { pthread_mutex_unlock(&mx); return; }
-    static const char *files[] = {"pots.tsv", "bushes.tsv", "quick_pickups.tsv"};
+    if (!dir[0]) { world_take_pending(); pthread_mutex_unlock(&mx); return; }
+    /* (LAS Recomp Co-Op's port: the tables through the seed's record - in seed.json since the November 2026
+     * randomizer, *.tsv files in older seeds; V15.2 opened the files itself and found none in a current seed) */
+    RandoText fp;
+    static const char *files[] = {"pots", "bushes", "quick_pickups"};
     for (int k = 0; k < 3; k++) {
-        char path[640]; snprintf(path, sizeof path, "%s/%s", dir, files[k]);
-        FILE *fp = fopen(path, "r"); if (!fp) continue;
+        if (!rando_text_open(&fp, files[k])) continue;
         char line[512];
-        while (fgets(line, sizeof line, fp)) {
+        while (rando_text_gets(line, sizeof line, &fp)) {
             char *col[8] = {0}; int n = 0;
             for (char *s = line; n < 8 && s;) { col[n++] = s; s = strchr(s, '\t'); if (s) *s++ = 0; }
             if (k == 0 && n >= 5) { world_add(atoi(col[4])); world_note(atoi(col[4]), 1, col[0]); }                   /* pot: item flag */
             if (k == 1 && n >= 6) { world_add(atoi(col[4])); world_add(atoi(col[5])); world_note(atoi(col[4]), 2, col[0]); world_note(atoi(col[5]), 3, col[0]); }  /* bush: item + cut */
             /* quick pickup: the event flag is column 2 (column 5 is the item's index - V13.5..V15 read that one, so
              * freestanding items were never shared: Mr. Cursey, V15) */
-            if (k == 2 && n >= 5 && atoi(col[1]) > 0) { world_add(atoi(col[1])); if (!world_kind[atoi(col[1]) & (WORLD_FLAGS - 1)]) world_note(atoi(col[1]), 4, col[0]); }
-        }
-        fclose(fp);
-    }
-    {   /* V15.1: chests and freestanding items (Mr. Cursey: "only chests and freestanding items do not sync"). The seed's
-         * tracker.tsv lists every check with its event flag: chests (TreasureBoxOpen...), Pieces of Heart, seashell
-         * spots and loose items. NPC gifts and trades are left out - those are events, not things lying in a room. */
-        char path[640]; snprintf(path, sizeof path, "%s/tracker.tsv", dir);
-        FILE *fp = fopen(path, "r");
-        static char cname[2048][40]; static int cflag[2048]; int cn = 0;
-        memset(prog_nflags, 0, sizeof prog_nflags); memset(prog_known, 0, sizeof prog_known);
-        static const char *npc[] = {"tarin", "mamu", "manbo", "goriya-trader", "mermaid-cave", "washed-up", "sale"};
-        char line[512];
-        while (fp && fgets(line, sizeof line, fp)) {
-            char *col[14] = {0}; int n = 0;
-            for (char *s = line; n < 14 && s;) { col[n++] = s; s = strchr(s, '\t'); if (s) *s++ = 0; }
-            if (n < 8 || strcmp(col[0], "C")) continue;
-            if (cn < 2048) { snprintf(cname[cn], sizeof cname[0], "%s", col[1]); cflag[cn++] = atoi(col[5]); }
-            int f = atoi(col[5]), kind = !strcmp(col[6], "chest") ? 6 : !strcmp(col[6], "heart") ? 7 : !strcmp(col[6], "shell") ? 8 : !strcmp(col[6], "other") ? 9 : 0;
-            if (f < 1 || !kind) continue;
-            int skip = 0; for (unsigned i = 0; i < sizeof npc / sizeof *npc; i++) if (!strcmp(col[1], npc[i]) || strstr(col[1], "trade")) skip = 1;
-            if (skip) continue;
-            world_add(f); if (!world_kind[f & (WORLD_FLAGS - 1)]) world_note(f, kind, col[7]);
-        }
-        if (fp) fclose(fp);
-        snprintf(path, sizeof path, "%s/spoiler.txt", dir);
-        static const char *pname[3] = {"bracelet", "shield", "sword"};  /* (k_prog order) */
-        int bad[3] = {0, 0, 0};
-        fp = cn ? fopen(path, "r") : NULL;
-        while (fp && fgets(line, sizeof line, fp)) {
-            char name[48], item[48];
-            if (line[0] != ' ' || sscanf(line, " %47[^:]: %47s", name, item) != 2) continue;
-            for (int fm = 0; fm < 3; fm++) if (!strcmp(item, pname[fm])) {
-                int f = -1; for (int i = 0; i < cn; i++) if (!strcmp(cname[i], name)) { f = cflag[i]; break; }
-                if (f < 1 || !world_flag((uint32_t)f) || prog_nflags[fm] >= 4) bad[fm] = 1;
-                else prog_flags[fm][prog_nflags[fm]++] = f;
+            if (k == 2 && n >= 5) {
+                int f = atoi(col[1]);
+                if (f > 0 && f < WORLD_FLAGS && world_spot[f]) { world_add(f); if (!world_kind[f]) world_note(f, 4, col[0]); }
             }
         }
-        if (fp) fclose(fp);
-        for (int fm = 0; fm < 3; fm++) {
-            prog_known[fm] = prog_nflags[fm] >= 2 && !bad[fm];
-            if (prog_known[fm]) LOG("[laonline] V15.1 %s places in this seed: flags %d and %d (shared spots)\n", pname[fm], prog_flags[fm][0], prog_flags[fm][1]);
+    }
+    /* V15.1: chests and freestanding items (Mr. Cursey: "only chests and freestanding items do not sync"). The seed's
+     * tracker table lists every check with its event flag: chests (TreasureBoxOpen...), Pieces of Heart, seashell
+     * spots and loose items. NPC gifts and trades are left out - those are events, not things lying in a room. */
+    static const char *npc[] = {"tarin", "mamu", "manbo", "goriya-trader", "mermaid-cave", "washed-up", "sale"};
+    int bad[3] = {0, 0, 0}, own = 0;
+    for (int i = 0; i < checks; i++) {
+        int f = check[i].flag, skip = f < 1 || f >= WORLD_FLAGS || !check[i].kind || !world_spot[f] || strstr(check[i].name, "trade") != NULL;
+        for (unsigned k = 0; k < sizeof npc / sizeof *npc; k++) skip |= !strcmp(check[i].name, npc[k]);
+        if (!skip) { world_add(f); if (!world_kind[f]) world_note(f, check[i].kind, check[i].where); }
+        own += f > 0 && f < WORLD_FLAGS && world_spot[f] == SPOT_OWN;
+        for (int fm = 0; fm < 3; fm++) if (!strcmp(check[i].item, k_prog_seed[fm])) {
+            if (f < 1 || !world_flag((uint32_t)f) || prog_nflags[fm] >= 4) bad[fm] = 1;
+            else prog_flags[fm][prog_nflags[fm]++] = f;
         }
     }
+    for (int fm = 0; fm < 3; fm++) {
+        prog_known[fm] = prog_nflags[fm] > 0 && prog_nflags[fm] + prog_start[fm] >= 2 && !bad[fm];
+        if (prog_known[fm]) LOG("[laonline] V15.1 %s places in this seed: %d shared spots, %d to start with\n", k_prog_seed[fm], prog_nflags[fm], prog_start[fm]);
+    }
+    LOG("[laonline] share the world: %d checks, %d hold items each player finds for himself\n", checks, own);
+    world_take_pending();
     pthread_mutex_unlock(&mx);
     LOG("[laonline] V15.1 share the world: %d chest / pickup / pot / bush flags from this seed\n", world_count);
 }
-static void take_flag(uint32_t flag) {  /* caller holds mx */
-    if (world_flag(flag)) { if (world_n < sizeof world_in / sizeof *world_in) world_in[world_n++] = flag; world_sent[flag >> 3] |= (uint8_t)(1u << (flag & 7)); return; }
+static void take_flag(uint32_t flag, int live) {  /* caller holds mx; live: just found, not from the lobby's stored progress */
+    uint8_t bit = (uint8_t)(1u << (flag & 7));
+    if (!world_listed && flag < WORLD_FLAGS) { world_pending[flag >> 3] |= bit; return; }
+    if (world_flag(flag)) {
+        if (!live && world_key(flag)) { world_sent[flag >> 3] |= bit; return; }  /* (its key was not handed out to us) */
+        if (!(world_queued[flag >> 3] & bit) && world_n < sizeof world_in / sizeof *world_in) world_in[world_n++] = flag, world_queued[flag >> 3] |= bit;
+        world_sent[flag >> 3] |= bit; return;
+    }
     if (flag >= 2048) { if (flag < 65536 && ext_n < 64) ext_in[ext_n++] = flag; return; }
     for (size_t i = 0; i < LAO_V12_STORY_COUNT; i++)
         if (lao_v12_story_flags[i] == flag) { flag_in[flag >> 3] |= (uint8_t)(1u << (flag & 7)); flag_sent[flag >> 3] |= (uint8_t)(1u << (flag & 7)); return; }
@@ -524,7 +602,7 @@ void laonline_v12_message(const uint8_t *b, size_t n) {
         if (ok && n - at >= 4) {
             uint32_t count; memcpy(&count, b + at, 4); at += 4;
             if (count <= (n - at) / 4) {
-                for (uint32_t i = 0; i < count; i++) { uint32_t f; memcpy(&f, b + at + 4 * i, 4); take_flag(f); }
+                for (uint32_t i = 0; i < count; i++) { uint32_t f; memcpy(&f, b + at + 4 * i, 4); take_flag(f, 0); }
                 at += (size_t)count * 4;
                 if (n - at >= 2) {
                     uint16_t items; memcpy(&items, b + at, 2); at += 2;
@@ -537,7 +615,7 @@ void laonline_v12_message(const uint8_t *b, size_t n) {
             }
         }
     } else if (b[0] == 0x85 && n == 6) {        /* S_FLAG_SET: u8 from, u32 flag */
-        uint32_t f; memcpy(&f, b + 2, 4); take_flag(f);
+        uint32_t f; memcpy(&f, b + 2, 4); take_flag(f, 1);
     } else if (b[0] == 0x86 && n == 6) {        /* S_ITEM_GET: u8 from, u16 key, i16 value */
         uint16_t k; int16_t v; memcpy(&k, b + 2, 2); memcpy(&v, b + 4, 2); take_item(k, v);
     } else if (b[0] == 0x89 && n == 5) {        /* S_PONG */
@@ -690,7 +768,7 @@ static int flag_in_my_room(int f) {
     for (unsigned i = 0; i < LAO_FLAG_ROOM_COUNT; i++) if (lao_flag_rooms[i].flag == f) return room_matches(&lao_flag_rooms[i]);
     return 0;
 }
-static uint8_t held_story[2048 / 8]; static uint32_t held_world[256]; static unsigned held_world_n;
+static uint8_t held_story[2048 / 8]; static uint32_t held_world[WORLD_FLAGS]; static unsigned held_world_n;
 static void hold_note(int f) {
     static uint8_t noted[WORLD_FLAGS / 8];
     if (f < 0 || f >= WORLD_FLAGS || ((noted[f >> 3] >> (f & 7)) & 1)) return;
@@ -710,10 +788,11 @@ static void progress_tick(struct Cpu *c, uint64_t frame) {
     }
     uint8_t fin[sizeof flag_in]; int16_t iin[K_END - K_ITEMS];
     uint32_t ein[64]; unsigned en;
-    static uint32_t win[1024]; unsigned wn;
+    static uint32_t win[WORLD_FLAGS]; unsigned wn;
     world_load();
     pthread_mutex_lock(&mx);
-    wn = world_n; memcpy(win, world_in, wn * sizeof *win); world_n = 0;
+    if (atomic_exchange(&held_drop, 0)) { held_world_n = 0; memset(held_story, 0, sizeof held_story); }
+    wn = world_n; memcpy(win, world_in, wn * sizeof *win); world_n = 0; memset(world_queued, 0, sizeof world_queued);
     memcpy(fin, flag_in, sizeof fin); memset(flag_in, 0, sizeof flag_in);
     en = ext_n; memcpy(ein, ext_in, sizeof ein); ext_n = 0;
     memcpy(iin, item_in, sizeof iin);
@@ -762,7 +841,7 @@ static void progress_tick(struct Cpu *c, uint64_t frame) {
             int want = places > level_peer ? places : level_peer;
             if (want > 2) want = 2;
             if (prog_known[f] && g_settings.laonline_sync_world && laonline_launch_choice() == 2) {  /* V15.1 */
-                int used = 0; for (int i = 0; i < prog_nflags[f]; i++) used += flags_ext_get(prog_flags[f][i]) ? 1 : 0;
+                int used = prog_start[f]; for (int i = 0; i < prog_nflags[f]; i++) used += flags_ext_get(prog_flags[f][i]) ? 1 : 0;
                 if (want > used && want > 1) {
                     static int capped_logged[3];
                     if (!capped_logged[f]) { capped_logged[f] = 1;
@@ -798,6 +877,7 @@ static void progress_tick(struct Cpu *c, uint64_t frame) {
         for (unsigned k = 0; k < wn; k++) {
             int f = (int)win[k];
             if (!world_flag((uint32_t)f) || flags_ext_get(f) || (!rando_coop && !keyget_flag((uint32_t)f))) continue;
+            if (world_key((uint32_t)f) && !g_settings.laonline_sync_keys) continue;  /* (his keys aren't ours: ours stay there) */
             if (flag_in_my_room(f)) {
                 int dup = 0; for (unsigned h = 0; h < held_world_n; h++) dup |= held_world[h] == (uint32_t)f;
                 if (!dup && held_world_n < sizeof held_world / sizeof *held_world) held_world[held_world_n++] = (uint32_t)f;
@@ -810,6 +890,13 @@ static void progress_tick(struct Cpu *c, uint64_t frame) {
     }
     /* 2. publish what we reached */
     pthread_mutex_lock(&mx);
+    /* (LAS Recomp Co-Op's port: keys this save took before the connection were never handed to the players in it, so
+     * their spots stay there for them) */
+    if (world_count && !world_keys_seen) {
+        world_keys_seen = 1;
+        for (int f = 1; f < WORLD_FLAGS; f++)
+            if (world_flag((uint32_t)f) && world_key((uint32_t)f) && flags_ext_get(f)) world_sent[f >> 3] |= (uint8_t)(1u << (f & 7));
+    }
     if (world_count)  /* V13.5: what we picked up / opened / cut (each flag once per connection; Story Co-op: keys only) */
         for (int f = 1; f < WORLD_FLAGS; f++)
             if (((world_is[f >> 3] >> (f & 7)) & 1) && !((world_sent[f >> 3] >> (f & 7)) & 1) && (rando_coop || keyget_flag((uint32_t)f)) && flags_ext_get(f)) {
@@ -1422,6 +1509,10 @@ RT_ON_RESET(laonline_v12_reset) {
     pthread_mutex_lock(&mx);
     out_head = out_count = 0; memset(hit_n, 0, sizeof hit_n);
     memset(flag_in, 0, sizeof flag_in); memset(item_in, 0, sizeof item_in);
+    /* (the next seed's list is read again, whatever its folder: it may have been made anew) */
+    world_n = 0; memset(world_queued, 0, sizeof world_queued); memset(world_pending, 0, sizeof world_pending);
+    memset(world_is, 0, sizeof world_is); world_count = world_listed = world_keys_seen = 0; ext_n = 0;
+    held_world_n = 0; memset(held_story, 0, sizeof held_story); atomic_store(&held_drop, 0);
     pthread_mutex_unlock(&mx);
     rupee_check.expected = 0; last_scan = 0; assist_since = 0;
     pvp_selves_reset(); for (int s = 0; s < PVP_SELVES; s++) atomic_store(&pvp_on_of[s], 0);

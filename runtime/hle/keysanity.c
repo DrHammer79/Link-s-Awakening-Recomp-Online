@@ -89,10 +89,12 @@ int rt_add_item(Cpu *c) {
     extern uint64_t lao_dev_item_begin(int, int, int);
     extern void lao_dev_item_end(uint64_t, int, int, int, int), laonline_coop_pickup(int, int, int);
     int item = (int)(int32_t)c->x[0], count = (int)(int32_t)c->x[1], index = (int)(int32_t)c->x[2];
+    extern bool wallet_keeps(int item, int index);  // wallet.c: rupees refused, or the wallet itself - nothing for the team
+    bool keeps = wallet_keeps(item, index);          // (asked before the item is added: the wallet's flag changes there)
     uint64_t transaction = lao_dev_item_begin(item, count, index);
     int handled = add_item_impl(c);
     lao_dev_item_end(transaction, item, count, index, handled);
-    laonline_coop_pickup(item, count, index);
+    if (!keeps) laonline_coop_pickup(item, count, index);
     return handled;
 }
 
