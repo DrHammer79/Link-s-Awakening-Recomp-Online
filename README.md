@@ -35,9 +35,9 @@ native Windows, macOS, Linux, Android and iOS application.
 This fork adds local co-op: 2 to 8 Links on one PC, one controller each, after the Switch mod
 [The Legend of Zelda: Link's Awakening Multiplayer](https://gamesdb.launchbox-app.com/games/details/422143-the-legend-of-zelda-links-awakening-multiplayer)
 by Estuko and Geek Joystick (its build LA_Coop_ExactStack_360), whose work this co-op is built on: thank you.
-Everything else is upstream's [peiikai/LASRecomp](https://github.com/peiikai/LASRecomp) `beta_6`, and this fork's
-co-op branch is kept on top of it. This build calls itself LA-Online 16.0 with LAS Recomp Co-Op 0.1.0: the `[fork]`
-line near the top of its `lasrecomp.log` says so.
+Everything else is upstream's [peiikai/LASRecomp](https://github.com/peiikai/LASRecomp): its `develop` branch, last
+merged on 2026-12-23 (newer than v0.6.4). The `[fork]` line near the top of `lasrecomp.log` names this build and its
+version: LA-Online 16.0, local co-op 0.1.0.
 
 **What it adds**
 - Each player has their own hearts (or one shared pool). A player out of hearts is knocked out until another player
@@ -51,15 +51,16 @@ line near the top of its `lasrecomp.log` says so.
 
 **Playing**
 1. This fork has no prebuilt releases: build it as in [Building from source](#building-from-source), with your own game
-   files, as for upstream. Co-op needs game version 1.0.1 or 1.1.0 (on 1.0.0 its option is greyed out).
-2. In the menu's Controls tab, under Co-op, turn Local co-op On.
+   files, as for upstream. The start screen doesn't offer updates either: pull and build again. Co-op needs game version
+   1.0.1 or 1.1.0 (on 1.0.0 its option is greyed out).
+2. In Settings > Controls, under Co-op, turn Local co-op On.
 3. Load a save. Player 1 plays as usual (a controller, or the keyboard).
 4. To join, hold Plus on another controller for 3/4 of a second: a Link in that player's colour appears beside
    Player 1. Up to 8 players.
 5. To leave, hold Minus on your controller: a ring fills over your Link, and when it's full you're out. Minus with
    L or R changes your colour.
 
-**Settings** (Controls tab, right under Inputs)
+**Settings** (Settings > Controls, right under Inputs)
 
 | Option | What it does | Default |
 |---|---|---|
@@ -93,14 +94,18 @@ line near the top of its `lasrecomp.log` says so.
 (ThyHeroOfTime): players on other PCs appear in your game as their own Links, with shared story progress and items,
 chat, PvP and Z-targeting. Thank you for it. Here it runs on game 1.0.0 and 1.0.1, beside local co-op.
 
-- **Set up:** a `laonline.ini` in the data folder naming LA-Online's relay: `server = <address>:<port>`, and
-  `name = <your name>` (LA-Online's installer writes it). Without one, nothing of online play runs: the game is as if
-  it weren't there.
-- **Play:** the menu (F1, or Minus + Plus) has an **Online** page. Host a private session (a room code to give your
-  friends) or a public one, or join one by its code or from the list of public sessions. Everyone presses Ready and
-  the host starts it. While a randomizer seed is played, the session is a Co-op Randomizer one on that seed: the
-  host's game sends it to the others' through the relay - as patches against each player's own game files, no game
-  files sent - and their games switch to it. Leaving the session on the page ends online play.
+- **Set up:** open the menu (F1, or Minus + Plus) and its **Online** page. The **Relay** tab picks the server the
+  players meet on: add one by its address, find one on your network, or host one on this PC (over the internet, forward
+  its TCP port to the PC). The first relay you choose takes a restart of the game. A `laonline.ini` in the data folder with
+  `server = <address>:<port>` and `name = <your name>` works too. LA-Online's own relay is in the list but greyed out: this
+  build doesn't have its address. Until a relay is set, nothing of online play runs.
+- **Play:** on the Online page, host a private session (a room code to give your friends) or a public one, or join one
+  by its code or from the list of public sessions. Everyone presses Ready and the host starts it. A session holds 4
+  players, local ones included. While a randomizer seed is played, the session is a Co-op Randomizer one on that seed:
+  the host's game sends the seed's recipe to the others' through the relay (no game files), each game builds the seed from
+  its own game files, and they switch to it. Leaving the session on the page ends online play.
+- **Teleport to a teammate** in a session: D-pad Up (F5 on a keyboard; the button is in Settings > Controls > Online),
+  pick a player with Left / Right, Confirm.
 - **Global** (the Online page's Global tab): everyone playing online at once, each in their own world - your own
   save, and your own seed while you play one - seen together, with PvP and the kill feed.
 - **Leaderboards** (its Leaderboards tab): the completed runs players reported, by time, score, rupees or deaths;
@@ -108,6 +113,8 @@ chat, PvP and Z-targeting. Thank you for it. Here it runs on game 1.0.0 and 1.0.
 - **Several players on one PC:** each local co-op player goes online as a player of their own ("Name P2", ...), with
   their own Link, hearts and colour, their own PvP (each turns it on with their own R3) and their own Z-target (their
   ZL). Progress, items and the save stay one per PC.
+- Everyone in a session needs the same version. LA-Online's developer has a V16.0 release too: a different build, and
+  playing between the two hasn't been tested.
 - What's new in 16.0, for players and relay hosts: [docs/laonline-16.md](docs/laonline-16.md). Every change from
   LA-Online V15.2: [docs/laonline-port.md](docs/laonline-port.md); the relay protocol the game speaks:
   [docs/laonline-protocol.md](docs/laonline-protocol.md).
@@ -264,7 +271,7 @@ GetMoreRam. More on the iOS app is there too.
   mirror mode and faster walking.
 - Cosmetics: colours for Link, the grass, water, walls and more, weather (looks only), and Game Boy style filters.
 - Optional run timer, with LiveSplit support.
-- Local co-op for 2 to 8 players, one controller each (game versions 1.0.1 and 1.1.0), after the [Link's Awakening Multiplayer](https://gamesdb.launchbox-app.com/games/details/422143-the-legend-of-zelda-links-awakening-multiplayer) mod by Estuko and Geek Joystick: separate hearts with knock-outs and revives, enemies that go after the nearest player, and a colour for each player. Set it up in the Controls tab.
+- Local co-op for 2 to 8 players, one controller each (game versions 1.0.1 and 1.1.0), after the [Link's Awakening Multiplayer](https://gamesdb.launchbox-app.com/games/details/422143-the-legend-of-zelda-links-awakening-multiplayer) mod by Estuko and Geek Joystick: separate hearts with knock-outs and revives, enemies that go after the nearest player, and a colour for each player. Set it up in Settings > Controls.
 - Discord Rich Presence: shows "Playing ReAwakening" on your Discord profile. On by default; turn it off in
   Settings > Interface > Enable Discord Rich Presence. It only talks to the Discord app on your computer.
 

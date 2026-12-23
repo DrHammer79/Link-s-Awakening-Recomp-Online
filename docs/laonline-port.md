@@ -5,10 +5,13 @@ Shadow Link actor dressed as Link ("puppet"), moved to where that player is, wit
 items, keys, souls and a randomizer seed shared between the PCs' saves, plus chat, PvP and
 Z-targeting. Source: <https://github.com/LegendarySavageGamer/Link-s-Awakening-Recomp-Online>.
 
-This branch carries its **online core** from **V15.2** (repository commit d2712f2a, 2026-11-13),
-moved from upstream `beta_5.4` (fb45ad6d) onto v0.6.0 with local co-op. Online play is off unless
-`laonline.ini` next to the game (or `LAONLINE_MODE`) sets a mode: `echo` (one PC, a puppet replays
-your own path 1.5 s late), `host` / `join` (two PCs, direct), `server` (his relay).
+This branch carries its **online core** from **V15.2** (repository commit d2712f2a, 2026-11-13; the
+repository's later commits change its README only), moved from upstream `beta_5.4` (fb45ad6d) onto
+v0.6.0 with local co-op, and kept on upstream's `develop` since ("Upstream merges" below). His own
+later releases (V15.3, V15.4, V16.0: 2026-11-20 to 11-27) aren't merged: their source isn't in his
+repository. Online play is off unless a relay is set - on the Online page's Relay tab, or as `server`
+in `laonline.ini` next to the game - or `laonline.ini` (or `LAONLINE_MODE`) sets a mode: `echo` (one PC,
+a puppet replays your own path 1.5 s late), `host` / `join` (two PCs, direct), `server` (a relay).
 
 ## What came over, and what didn't
 
@@ -44,7 +47,7 @@ your own path 1.5 s late), `host` / `join` (two PCs, direct), `server` (his rela
   remote players' looks, recovery hearts, death notices. `tools/test_game_addresses.py --game
   v1_0_0=<1.0.0 files> --game v1_0_1=<1.0.1 files>` re-derives the 1.0.1 table from 1.0.0's.
   Kept on 1.0.0 only: `laonline_look_diag` (a log of a few 1.0.0 strings, research only).
-- **His hooks** (`tools/patches.py`): `LAONLINE_SHADOW_UPDATE_SITE`, `LAONLINE_ANIMATION_SITE`
+- **His hooks** (`runtime/gen/patches.cpp`, and `tools/patches.py`, the Python reference): `LAONLINE_SHADOW_UPDATE_SITE`, `LAONLINE_ANIMATION_SITE`
   (patches), `LAONLINE_GAMEOVER_SITE` (a hook, through `runtime/hle/hooks.c`'s table - his
   `rt_hook` checked a raw address on 1.0.0).
 - `laonline.c`: `launch_from_config` (a mode in `laonline.ini` / `LAONLINE_MODE` starts online
@@ -63,12 +66,10 @@ your own path 1.5 s late), `host` / `join` (two PCs, direct), `server` (his rela
   (`laonline_lobby_frame`), so a session the host starts begins with the menu closed too; a room being left is
   no longer this player's from that moment (`g_leaving`), not once the relay's answer comes - in between, the room
   still listed as started began the session again (`tools/coop_tests/online_flows.sh`); the seed a Co-op
-  Randomizer room needs is the one being played (his launcher downloaded a missing one: not taken - the page says to
-  play the host's seed - taken since: below). `laonline_lobby_config` gives it the ini's name and relay.
+  Randomizer room needs is the one being played, or comes from the host (next). `laonline_lobby_config` gives it the ini's name and relay.
   `tools/coop_tests/online_lobby.sh`.
-- A Co-op Randomizer room's seed (his V13 / V15.2): his transfer, native since LAS Recomp's November 2026 randomizer
-  took Python out of every build (`runtime/laonline_seed_transfer.cpp`; his `tools/rando/lao_seed_transfer.py` ran in
-  the Python seed helper, which is gone). The host's game uploads
+- A Co-op Randomizer room's seed (his V13 / V15.2): his transfer, in the game itself
+  (`runtime/laonline_seed_transfer.cpp`; his ran in a Python seed helper, which no build has any more). The host's game uploads
   the room's seed while hosting (his keepalive: 15 s after the room is known, every minute for 10 minutes, then every
   5); a joiner's downloads it (every 20 s until it is there) and switches to it (`rando_select` + the in-place reboot,
   as the Randomizer page does) - the room stays joined through the reboot, and the session begins once the seed
@@ -85,8 +86,7 @@ your own path 1.5 s late), `host` / `join` (two PCs, direct), `server` (his rela
   Randomizer while a seed is played - and the player count, relay 0x33) and **Leaderboards** (the completed runs,
   filters, pages, Submit a run: relay 0x32, his V12 fallback kept). `tools/coop_tests/online_global.sh`.
 - `laonline_ui.c`: no D-pad shortcut condition. Its menu / pause check (the game's UI page list, read
-  fault-safe with Windows' `ReadProcessMemory`) was Windows-only: elsewhere the game always counted as
-  paused - grants never handed over, chat closed at once, death notices never re-armed. It now reads
+  fault-safe with Windows' `ReadProcessMemory`) was Windows-only. It now reads
   fault-safe through a pipe on macOS, Linux and Android (the kernel answers EFAULT for an unmapped
   address), the same walk everywhere. Not yet run off Windows.
 - `laonline.c`: `laonline_configured` (and `g_laonline_on`): whether online play is set up at all,
@@ -106,8 +106,7 @@ your own path 1.5 s late), `host` / `join` (two PCs, direct), `server` (his rela
   "undone a frame later" rewrite is gone: an `AddItem` of rupees from the same tick stayed (100 -> 156,
   kept 5 s); a revert is logged ("shared rupees undone"), not written over.
 - `keysanity.c` `rt_add_item`: his observer (as V15.2 has it): the item a pickup adds, reported to the team
-  (`laonline_coop_pickup`) and checked by the journal - missing from the first port, so this PC's
-  pickups weren't shared. Behind `laonline_configured`.
+  (`laonline_coop_pickup`) and checked by the journal. Behind `laonline_configured`.
 - `laonline.c`: `LAONLINE_SERVER`, `LAONLINE_NAME` and `LAONLINE_LOBBY` override the ini's, as `LAONLINE_MODE` /
   `PEER` / `PORT` do (two copies on one PC share the data root's `laonline.ini`).
 - Players 2..8 of this PC (local co-op) on the relay as players of their own:
@@ -151,8 +150,8 @@ your own path 1.5 s late), `host` / `join` (two PCs, direct), `server` (his rela
 ## Where it meets the game and the rest of the build
 
 Every call from the rest of the game into online play is behind `laonline_configured()` (in game code
-patches, `g_laonline_on`): without a mode or a relay in `laonline.ini` (or `LAONLINE_MODE`) none of it runs, and the
-menu has no Online entry.
+patches, `g_laonline_on`): without a mode or a relay (or a relay hosted at every start) none of it runs. The menu's
+Online entry is always there, for its Relay tab.
 
 `warp.c` (the per-frame ticks, `laonline_level_ready`), `input.c` (PvP / Z-targeting / stagger on
 each of this PC's players, F6-F8, `input_hit_rumble`), `bindings.c` (F6-F8 reserved), `miniboss.c`
@@ -167,8 +166,8 @@ Z-target reticle drawn), `tracker_overlay.mm` (the map page's transform for his 
 
 The rules the review set for this fork's co-op, checked for online play (2026-11-17):
 
-- **Hooks and versions** (its "What works well"): his three sites are in `tools/patches.py` with an
-  instruction check each, the hook through `hooks.c`'s table; every address is named, for 1.0.0 and
+- **Hooks and versions** (its "What works well"): his three sites are in `runtime/gen/patches.cpp` and
+  `tools/patches.py` with an instruction check each, the hook through `hooks.c`'s table; every address is named, for 1.0.0 and
   1.0.1, in `runtime/game_addresses` (`tools/test_game_addresses.py` checks them and the patch output).
 - **Off by default, play identical with it off** (point 4): nothing of online play runs unless a mode or a
   relay is set (and a session runs only once picked on the Online page, or a lobby named) - no journal (`logs/`, `dev-events-log.txt`: his diagnostic journal used to start for everyone,
@@ -230,24 +229,32 @@ stand-in's lines, so every online test runs against it: `LAO_RELAY=<its folder>`
 - The stand-in now follows these rules too (room lobbies, 4 per lobby, a name once per lobby and room, PvP's query and
   rate limits, start once all are Ready, members pruned), and names room lobbies as the relay does (`V10-<code>`).
 
-## LAS Recomp's November 2026 develop merged (2026-11-19)
+## Upstream merges
 
-LAS Recomp moved its game code generator to C++ (`runtime/gen/`, run by the app's setup and the `lasgen` tool; the
-Python `tools/gen.py` / `tools/patches.py` stay as the reference it is checked against) and its randomizer into the
-app (no Python in any build: seeds are a record, `seed.json`, built into game files in memory).
+Upstream's `develop` is merged into this branch from time to time. What each merge changed for co-op and online play:
 
-- **Co-op's and online play's patches in the C++ generator** (`runtime/gen/patches.cpp`): the damage split
-  (`damage_lsl`, `damage_fixed`), online play's two patches (`laonline_shadow_update`, `laonline_animation`) and Game
-  Over hook, every co-op hook site, and the reads of "Link" (`player_read`). The reads' list is a header now,
-  `runtime/game_addresses/coop_player_reads_v1_0_1.h` (`COOP_PLAYER_READ(address, word)`), compiled into the
-  generator and read by the Python the same: the app makes its game code with no repository files beside it.
-  `tools/test_gen_cpp.py`: the C++ output is the Python's, every file, main in both SIMD modes (on Windows gen.py
-  writes CRLF: compared without).
-- **Seed transfer native** (above): the Python seed helper is gone.
-- **Settings**: co-op's and online play's keys in the new `settings_apply` (so `--set` and `--list-settings` know them).
-- **Menu sticks**: the new rule (one direction at a time, `ui_stick_dir`) fed by every controller's furthest push.
+- **2026-11-19** (the C++ generator, the randomizer in the app):
+  - Co-op's and online play's patches are in the C++ generator (`runtime/gen/patches.cpp`): the damage split
+    (`damage_lsl`, `damage_fixed`), online play's two patches (`laonline_shadow_update`, `laonline_animation`) and Game
+    Over hook, every co-op hook site, and the reads of "Link" (`player_read`). The reads' list is a header,
+    `runtime/game_addresses/coop_player_reads_v1_0_1.h` (`COOP_PLAYER_READ(address, word)`), compiled into the
+    generator and read by the Python the same: the app makes its game code with no repository files beside it.
+    `tools/test_gen_cpp.py`: the C++ output is the Python's, every file, main in both SIMD modes (on Windows gen.py
+    writes CRLF: compared without).
+  - The seed transfer is native (above).
+  - Co-op's and online play's settings are in `settings_apply`, so `--set` and `--list-settings` know them.
+  - The menu's stick rule (one direction at a time, `ui_stick_dir`) is fed by every controller's furthest push.
+- **2026-12-06** (achievements, crash reports, Discord, the menu hint, controller pop-ups): Online keeps its entry in the
+  menu bar, with Achievements beside it. Online's crash journal hooks into upstream's `fatal_text()`.
+- **2026-12-23** (up to upstream #1126, b9d2521c: the saves manager, sharp text and HUD, Arabic text, the wallet,
+  AVX-512, the updater, frame pacing): both sides kept in the hook sites, the address tables, the game tick and the spawn
+  hooks. Frame Generation's replays run this fork's copy of the frame's commands, then upstream's sharp UI cut
+  (`runtime/nvn/vulkan/exec.c`). Upstream's save tests have stand-ins for online play (`tools/test_host_fs.h`). Checked
+  after it: the address tests, `dropin.sh`, `hud_check.sh` and `online_lobby.sh`. The other online tests weren't repeated.
 
-## Teleport to a teammate (2026-11-20, new)
+`make gen` rebuilds the generator first when its source changed (upstream's Makefile doesn't: run `make lasgen` there).
+
+## Teleport to a teammate
 
 Online play in a co-op session only (a room, or a lobby laonline.ini names; not Global: there each player is in a
 world of their own, and a teammate's spot may be somewhere the player's save can't be yet). A button (Controls >
@@ -263,12 +270,12 @@ cards says why): Player 1 not free to move (co-op's event check, `coop_p1_free`)
 boss's arena (`rt_boss_arena_at`, the Escape Bottle's table), the teammate knocked out or somewhere without an arrival
 point. `runtime/ui/laonline_teleport.mm`, `runtime/hle/laonline_teleport.h`; `tools/coop_tests/online_teleport.sh`.
 
-## Relays: choosing one, adding one, hosting one (2026-11-20, new)
+## Relays: choosing one, adding one, hosting one
 
 The Online page has a **Relay** tab. It is always there, also when online play isn't set up yet (no laonline.ini).
 
-- **The list.** LA-Online's own relay is always first and can't be removed (its address comes with an update: until
-  then it's shown greyed out). Then laonline.ini's relay (its `server`), if it names another, then a relay this PC
+- **The list.** LA-Online's own relay is always first and can't be removed (`LAO_OFFICIAL_RELAY`, `runtime/laonline_build.h`:
+  empty in this build, so it's shown greyed out). Then laonline.ini's relay (its `server`), if it names another, then a relay this PC
   hosts, then the ones added here. The chosen one is saved in larecomp.ini (`laonline_relay`) and used over
   laonline.ini's; the added ones too (`laonline_relays`: `<name>|<host:port>` each, `;` between). `LAONLINE_SERVER`
   still wins over both (the tests).
@@ -282,7 +289,7 @@ The Online page has a **Relay** tab. It is always there, also when online play i
   session lobbies only for their members once started, a name once per lobby, PvP's rate limits, Global and the
   leaderboards (kept while it runs), a Co-op Randomizer room's seed. The tab then shows this PC's addresses for the
   others on its network, and what the others over the internet need: TCP port forwarded on the router to this PC, and
-  the public IP address. Windows asks once to let LAS Recomp through its firewall. "Host whenever the game starts"
+  the public IP address. Windows asks once to let the game through its firewall. "Host whenever the game starts"
   keeps it on (`laonline_host`, `laonline_host_port`).
 - **A relay alone**: `lasrecomp --relay [port] [max players]` runs only the relay (no window, no game files), its log
   lines on stdout - a dedicated relay for a PC that doesn't play.

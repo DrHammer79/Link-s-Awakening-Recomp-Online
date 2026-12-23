@@ -1,9 +1,13 @@
 # LA-Online 16.0: what changed from V15.2
 
-LA-Online 16.0 is V15.2 moved onto a newer LAS Recomp (v0.6) together with drop-in local co-op (2 to 8 players on one
-PC). This page is the short version, for players and for whoever runs a relay. Every change to V15.2's own files, and
-why, is in [laonline-port.md](laonline-port.md); the relay protocol the game speaks is in
-[laonline-protocol.md](laonline-protocol.md).
+LA-Online 16.0, as this repository builds it, is V15.2 moved onto a newer ReAwakening (upstream's `develop`, last merged
+on 2026-12-23) together with drop-in local co-op (2 to 8 players on one PC). This page is the short version, for players
+and for whoever runs a relay. Every change to V15.2's own files, and why, is in [laonline-port.md](laonline-port.md); the
+relay protocol the game speaks is in [laonline-protocol.md](laonline-protocol.md).
+
+**LA-Online's developer has released a V16.0 as well** (2026-11-27). It is a build of its own, with its own start screen,
+updater and log sending; its source isn't in this repository. Both builds call themselves 16.0, so they may see each
+other's rooms: whether they play together hasn't been tested.
 
 ## For players
 
@@ -15,8 +19,9 @@ why, is in [laonline-port.md](laonline-port.md); the relay protocol the game spe
 - **A session holds 4 players, local ones included** (two PCs with two players each, say): each local player takes a
   place of their own in it, and is Ready when Player 1 is. One who finds it full plays on their PC only. Global has
   room for 100.
-- **Co-op Randomizer:** the host's seed comes to the others' games by itself (patches against each player's own game
-  files - no game files are sent) and their games switch to it.
+- **Co-op Randomizer:** the host's seed comes to the others' games by itself (its recipe, from which each game builds it
+  out of its own game files - no game files are sent) and their games switch to it. A seed made before November 2026's
+  randomizer can't be sent: make it again.
 - **Teleport to a teammate.** In a co-op session, D-pad Up (keyboard F5) shows your teammates along the top of the
   screen - name in their colour, where they are, their hearts; Left / Right picks, Confirm teleports you there (the
   game's own fade), and your local players come along. Not in Global (everyone is in their own world there), not during
@@ -28,27 +33,28 @@ why, is in [laonline-port.md](laonline-port.md); the relay protocol the game spe
 - **Safer saves.** Shared items, upgrades, rupees and hearts are given through the game's own item code, and PvP damage
   goes through the game's own damage, instead of being written into the save.
 - **Game 1.0.0 and 1.0.1** both work.
-- **Relays from the game.** The Online page's **Relay** tab picks the relay: LA-Online's own (always listed), the one
+- **Relays from the game.** The Online page's **Relay** tab picks the relay: LA-Online's own (listed, greyed out until
+  a build has its address), the one
   `laonline.ini` names, ones added by address (`host:port`), ones found on your network, or one this PC hosts itself
   (Start hosting: the others on your network find it or add your address; over the internet, forward its TCP port).
   `lasrecomp --relay [port]` runs only a relay, with no game, for a PC that doesn't play.
 - **Set up:** nothing more is needed - the Relay tab does it (a relay chosen there the first time takes a restart of the
   game). A `laonline.ini` next to the game with `server = <address>:47620` and `name = <your name>` still works (V15.2's
   installer writes this file; its other lines are fine to keep).
-- **Not in 16.0:** V15.2's own start screen and menus (the Online page replaces them), the self-updater, sending logs
+- **Not in this build:** V15.2's own start screen and menus (the Online page replaces them), the self-updater, sending logs
   from the game, the D-pad shortcuts and V15.2's artwork.
-- **16.0 plays only with 16.0.** Rooms only match the same version (V14.1's rule): 16.0's saves and shared items work
+- **16.0 doesn't play with V15.x.** Rooms only match the same version (V14.1's rule): 16.0's saves and shared items work
   differently from V15.2's, so the two don't share a room.
 
 ## For relay hosts
 
-**16.0 runs on LA-Online's relay as it is** - V15.2's `server.py`, unchanged, run as its Docker setup runs it (4
+**16.0 runs on LA-Online's V15.2 relay as it is** - its `server.py`, unchanged, run as its Docker setup runs it (4
 players per lobby): every online test passes against it (2026-11-19). One fix concerns V15.2 as well: a PvP
-knock-out froze every game in the lobby (a lock taken twice by the death notice's handler - laonline-port.md). Nothing in the protocol is new - 16.0 sends and
-expects what V15.2 does (the same HELLO, session service, seed transfer, leaderboards, Global and PvP messages). What
+knock-out froze every game in the lobby (a lock taken twice by the death notice's handler - laonline-port.md). Nothing
+in the protocol is new - 16.0 sends and expects what V15.2 does (the same HELLO, session service, seed transfer, leaderboards, Global and PvP messages). What
 is new is *who* connects:
 
-1. **Version 16.0.** Each connection's HELLO and session request carries 16.0; the relay asks for 15.2 or newer.
+1. **Version 16.0.** Each connection's HELLO and session request carries 16.0; V15.2's relay asks for 15.2 or newer.
 2. **Several players from one PC.** Each local co-op player 2..8 opens a connection of their own to the same relay,
    with the same lobby and password as that PC's Player 1, named "<Player 1's name> P<n>" (P2..P8). The relay lets
    only a room's members into its lobby, so in a session each of them also **takes a place in the room** (joins it by

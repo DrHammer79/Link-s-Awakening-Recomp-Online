@@ -6,10 +6,10 @@ the game straight into a save with `LARECOMP_NO_LAUNCHER=1`, drives every player
 reads the log. They are how the co-op fixes in `docs/coop.md` were checked; most say in their header which report
 they answer and what to expect.
 
-They are Windows-only as they stand (MSYS2 UCRT64 shell: `run_test.sh` stops the game with PowerShell and `cygpath`),
-and run the checkout's own build (`make gen`, `make`). Outputs go to `build/` (git-ignored): the log of a run as
+They are Windows-only as they stand (MSYS2 UCRT64 shell, with `git` and `python` on its PATH: `run_test.sh` stops the game
+with PowerShell and `cygpath`), and run the checkout's own build (`make gen`, `make`). Outputs go to `build/` (git-ignored): the log of a run as
 `build/run_<id>.log`, game frames in `build/frames/`, each run's settings file in `build/test_ini/<id>.ini` (made
-empty, so the defaults, when missing). They play in the checkout: its own `save/save_0/` is replaced by the seed's files on each run (keep no save of your own there), and at the end of a run every LAS Recomp started from the checkout is stopped. A game installed elsewhere - its settings and saves - isn't touched.
+empty, so the defaults, when missing). They play in the checkout: its own `save/save_0/` is replaced by the seed's files on each run (keep no save of your own there), and at the end of a run every copy of the game started from the checkout is stopped. A game installed elsewhere - its settings and saves - isn't touched.
 
 ## Setup
 
@@ -43,6 +43,10 @@ empty, so the defaults, when missing). They play in the checkout: its own `save/
 | `door_check.sh` | doors and exits: the Trendy Game, Marin & Tarin's house, Player 2 held at a door |
 | `door_collide.sh` | doors with player collision on, 4 players |
 | `interact_check.sh` | A-button actions: Player 2 lifting, throwing, opening a chest, reading a sign; two players at one rock |
+| `dropin.sh [id]` | drop-in through controllers (virtual ones): Plus held joins, tapped doesn't, Minus with R steps the colour, Minus held leaves, joining again |
+| `stray.sh [id]` | a player who leaves leaves no Link standing where they were |
+| `crowd.sh` | Player 1 alone with co-op on (the others' Links benched) stands and walks as with co-op off |
+| `hook_join.sh <id> join\|bench\|start` | Player 2's hookshot stuns an Octorok: joined in play, benched through the load, in from the start |
 | `play_check.sh` | 3 players in Mabe Village, Tail Cave and a side-view room, frames saved |
 | `hud_check.sh` | 5 players, one knocked out and revived; the HUD frame |
 | `hud_pair.sh [exe]` | 4 players on one spot, one knocked out: the revive prompts stacked without hanging |
